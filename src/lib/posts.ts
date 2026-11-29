@@ -87,6 +87,36 @@ export function getAllPosts(): PostMeta[] {
   return posts.sort((a, b) => (a.date < b.date ? 1 : -1));
 }
 
+const POPULAR_POSTS_PATH = path.join(process.cwd(), 'data', 'popular-posts.json');
+
+// サイドバー「人気の記事」用。data/popular-posts.json に並べた slug の順で返す。
+// 選定は検索需要ベース（月1回見直し）。指定分が公開記事に無い場合は新着順で補い、
+// ファイルが無い・壊れている場合は新着順の先頭を返す（従来動作）。
+export function getPopularPosts(limit = 5): PostMeta[] {
+  const all = getAllPosts();
+  let slugs: string[] = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(POPULAR_POSTS_PATH, 'utf8')) as { slugs?: unknown };
+    if (Array.isArray(parsed.slugs)) {
+      slugs = parsed.slugs.filter((s): s is string => typeof s === 'string');
+    }
+  } catch {
+    slugs = [];
+  }
+  const bySlug = new Map(all.map((p) => [p.slug, p]));
+  const picked: PostMeta[] = [];
+  for (const slug of slugs) {
+    const post = bySlug.get(slug);
+    if (post && !picked.includes(post)) picked.push(post);
+    if (picked.length >= limit) break;
+  }
+  for (const post of all) {
+    if (picked.length >= limit) break;
+    if (!picked.includes(post)) picked.push(post);
+  }
+  return picked.slice(0, limit);
+}
+
 export type PendingReviewPost = {
   slug: string;
   title: string;

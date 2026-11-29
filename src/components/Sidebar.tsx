@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import Image from 'next/image'
 import { Search, TrendingUp, FolderOpen, User, ChevronRight } from 'lucide-react'
-import { getAllPosts } from '@/lib/posts'
+import { getAllPosts, getPopularPosts } from '@/lib/posts'
 
 // カテゴリのナビゲーション定義（順序・色・URLの正本）
 const CATEGORY_NAV = [
@@ -63,7 +63,7 @@ function SidebarSection({
 
 export function Sidebar() {
   const posts = getAllPosts()
-  const popularPosts = posts.slice(0, 5)
+  const popularPosts = getPopularPosts(5)
 
   // 公開済み記事（getAllPosts が Approval Gate 済みのみ返す）のカテゴリ別件数
   const countByCategory = posts.reduce<Record<string, number>>((acc, p) => {
