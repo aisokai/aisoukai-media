@@ -4,12 +4,17 @@ date: '2026-12-01'
 category: お知らせ
 tags: []
 author: 藍想会メディア編集部
-excerpt: 12月の診療・休診のご案内です。12月22日（火）は院内セミナーのため休診します。年末は12月28日（月）午前のみ診療し、12月28日午後から1月3日までお休みします。ドクターのお休みと、ご予約の目安もあわせてお知らせします。
+excerpt: >-
+  12月の診療・休診のご案内です。12月22日（火）は院内セミナーのため休診します。年末は12月28日（月）午前のみ診療し、12月28日午後から1月3日までお休みします。ドクターのお休みと、ご予約の目安もあわせてお知らせします。
 image: /images/notices/2026-12-01-monthly-notice.png
 image_alt: 12月の診療・休診のお知らせ
-draft: true
-reviewed: false
+draft: false
+reviewed: true
 medical_risk: low
+reviewed_at: '2026-12-01'
+reviewed_by: 三谷
+stock_status: adopted
+reviewed_content_hash: b7abc5251522f799f9deeb46d118000e087b3f58d39e25c90fb1e9d541549397
 ---
 
 ## お知らせ

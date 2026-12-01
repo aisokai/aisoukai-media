@@ -950,3 +950,10 @@ reviewed_by: 三谷
 date: 2026-11-25
 publish_at: 2026-11-25
 
+## 2026-12-01T12:07:38.493+09:00
+datetime: 2026-12-01T12:07:38.493+09:00
+action: approve
+slug: 2026-12-01-monthly-notice
+reviewed_by: 三谷
+date: 2026-12-01
+
