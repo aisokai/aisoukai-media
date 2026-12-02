@@ -1,1 +1,58 @@
-{"month":"2027-01","generatedAt":"2026-12-01T23:39:04.011Z","targetPostCount":12,"candidateCount":3,"cadence":"MWF","notes":"先生の採用判断待ち","topics":[{"title":"歯科受診にお薬手帳は必要？服用中の薬を伝える大切さ","category":"その他","targetKeyword":"歯科受診 お薬手帳","searchIntent":"歯科を受診するときに薬の情報を伝える理由や、準備しておくことを知りたい","recommendedReason":"治療内容や安全確認に関わる服薬情報の伝え方を、具体的に案内できるテーマです。薬の中断・変更は自己判断せず、歯科医師や処方医に相談する旨を明記できます。","medicalRisk":"medium","id":"2027-01-topic-001","targetReader":"歯科の一般的な健康情報を知りたい方","patientConcern":"歯科を受診するときに薬の情報を伝える理由や、準備しておくことを知りたい","sourceType":"seo","priority":"medium","recommendedPublishDate":"2027-01-01","duplicateRisk":"low","status":"pending"},{"title":"生えかわり期の歯並び、どこを見守る？乳歯から永久歯への変化","category":"小児歯科","targetKeyword":"子ども 歯 生えかわり 歯並び","searchIntent":"生えかわり期の歯並びや歯の生え方について、家庭での見守り方と相談の目安を知りたい","recommendedReason":"仕上げ磨きや虫歯予防ではなく、成長に伴う歯列の変化に焦点を当てられます。個人差を踏まえ、気になる場合は歯科で確認する案内にできます。","medicalRisk":"low","id":"2027-01-topic-002","targetReader":"歯科の一般的な健康情報を知りたい方","patientConcern":"生えかわり期の歯並びや歯の生え方について、家庭での見守り方と相談の目安を知りたい","sourceType":"seo","priority":"medium","recommendedPublishDate":"2027-01-04","duplicateRisk":"low","status":"pending"},{"title":"歯科に伝えておきたい持病やアレルギー：受診前の情報整理","category":"その他","targetKeyword":"歯科受診 持病 アレルギー 伝える","searchIntent":"歯科受診前に、持病やアレルギーなど何を伝えればよいか確認したい","recommendedReason":"初診や久しぶりの受診で役立つ実用的なテーマです。診療上必要な情報を簡潔にまとめる方法を紹介しつつ、個別の治療可否は担当医に確認する構成にできます。","medicalRisk":"medium","id":"2027-01-topic-003","targetReader":"歯科の一般的な健康情報を知りたい方","patientConcern":"歯科受診前に、持病やアレルギーなど何を伝えればよいか確認したい","sourceType":"seo","priority":"medium","recommendedPublishDate":"2027-01-06","duplicateRisk":"low","status":"pending"}]}
+{
+  "month": "2027-01",
+  "generatedAt": "2026-12-01T23:39:04.011Z",
+  "targetPostCount": 12,
+  "candidateCount": 3,
+  "cadence": "MWF",
+  "notes": "先生の採用判断待ち",
+  "topics": [
+    {
+      "title": "歯科受診にお薬手帳は必要？服用中の薬を伝える大切さ",
+      "category": "その他",
+      "targetKeyword": "歯科受診 お薬手帳",
+      "searchIntent": "歯科を受診するときに薬の情報を伝える理由や、準備しておくことを知りたい",
+      "recommendedReason": "治療内容や安全確認に関わる服薬情報の伝え方を、具体的に案内できるテーマです。薬の中断・変更は自己判断せず、歯科医師や処方医に相談する旨を明記できます。",
+      "medicalRisk": "medium",
+      "id": "2027-01-topic-001",
+      "targetReader": "歯科の一般的な健康情報を知りたい方",
+      "patientConcern": "歯科を受診するときに薬の情報を伝える理由や、準備しておくことを知りたい",
+      "sourceType": "seo",
+      "priority": "medium",
+      "recommendedPublishDate": "2027-01-01",
+      "duplicateRisk": "low",
+      "status": "selected"
+    },
+    {
+      "title": "生えかわり期の歯並び、どこを見守る？乳歯から永久歯への変化",
+      "category": "小児歯科",
+      "targetKeyword": "子ども 歯 生えかわり 歯並び",
+      "searchIntent": "生えかわり期の歯並びや歯の生え方について、家庭での見守り方と相談の目安を知りたい",
+      "recommendedReason": "仕上げ磨きや虫歯予防ではなく、成長に伴う歯列の変化に焦点を当てられます。個人差を踏まえ、気になる場合は歯科で確認する案内にできます。",
+      "medicalRisk": "low",
+      "id": "2027-01-topic-002",
+      "targetReader": "歯科の一般的な健康情報を知りたい方",
+      "patientConcern": "生えかわり期の歯並びや歯の生え方について、家庭での見守り方と相談の目安を知りたい",
+      "sourceType": "seo",
+      "priority": "medium",
+      "recommendedPublishDate": "2027-01-04",
+      "duplicateRisk": "low",
+      "status": "pending"
+    },
+    {
+      "title": "歯科に伝えておきたい持病やアレルギー：受診前の情報整理",
+      "category": "その他",
+      "targetKeyword": "歯科受診 持病 アレルギー 伝える",
+      "searchIntent": "歯科受診前に、持病やアレルギーなど何を伝えればよいか確認したい",
+      "recommendedReason": "初診や久しぶりの受診で役立つ実用的なテーマです。診療上必要な情報を簡潔にまとめる方法を紹介しつつ、個別の治療可否は担当医に確認する構成にできます。",
+      "medicalRisk": "medium",
+      "id": "2027-01-topic-003",
+      "targetReader": "歯科の一般的な健康情報を知りたい方",
+      "patientConcern": "歯科受診前に、持病やアレルギーなど何を伝えればよいか確認したい",
+      "sourceType": "seo",
+      "priority": "medium",
+      "recommendedPublishDate": "2027-01-06",
+      "duplicateRisk": "low",
+      "status": "pending"
+    }
+  ]
+}
