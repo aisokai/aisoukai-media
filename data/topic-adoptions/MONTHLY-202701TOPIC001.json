@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "purpose": "teacher-topic-adoption",
+  "repository": "aisokai/aisoukai-media/main",
+  "policyVersion": "aisoukai-media-tiered-blog-2026-09-14",
+  "payload": {
+    "topicId": "MONTHLY-202701TOPIC001",
+    "topicVersion": "62a0bb8d8ff7bab84428b170d730c6955ffe7df38f1a741e49c9071e89a1779f",
+    "editorialPolicy": "aisoukai-media-tiered-blog-2026-09-14",
+    "evidence": "teacher_20260914_explicit_blog_three_levels_and_scoped_validator_execution_amendment",
+    "adoptedAt": "2026-12-02T04:24:41.881Z"
+  },
+  "signature": "c397e4c8f3da285bd43783b080827ef77165971f603f317ff522e243f17d5809"
+}
