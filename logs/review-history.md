@@ -957,3 +957,11 @@ slug: 2026-12-01-monthly-notice
 reviewed_by: 三谷
 date: 2026-12-01
 
+## 2026-12-04T10:45:24.960+09:00
+datetime: 2026-12-04T10:45:24.960+09:00
+action: approve
+slug: 2026-12-03-case-0015
+reviewed_by: 三谷
+date: 2026-12-03
+publish_at: 2026-12-03
+
