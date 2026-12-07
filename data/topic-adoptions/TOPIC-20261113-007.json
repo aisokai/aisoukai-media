@@ -5,10 +5,10 @@
   "policyVersion": "aisoukai-media-tiered-blog-2026-09-14",
   "payload": {
     "topicId": "TOPIC-20261113-007",
-    "topicVersion": "9938646da728614705ba62a864fd00af1b2785b593410b3a398ef9182c6c4174",
+    "topicVersion": "8a5b38d68166bb90dd91a7715c56fb3c70346861e8506e7a19321d9a81d87f13",
     "editorialPolicy": "aisoukai-media-tiered-blog-2026-09-14",
     "evidence": "teacher_20260914_explicit_blog_three_levels_and_scoped_validator_execution_amendment",
-    "adoptedAt": "2026-11-30T04:41:43.102Z"
+    "adoptedAt": "2026-12-07T00:13:45.275Z"
   },
-  "signature": "ead6146fa0913657d77c3414bc5dc5e2fada6842bf89854f763bb35638befc0b"
+  "signature": "2ffbcb6843d6bd150d566f21b128479536d9bca599e3dfe87b0f7ff57f7f4578"
 }
