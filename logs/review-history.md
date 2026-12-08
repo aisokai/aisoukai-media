@@ -979,3 +979,10 @@ slug: 2026-12-08-notice-waitlist
 reviewed_by: 三谷
 date: 2026-12-08
 
+## 2026-12-09T08:40:19.147+09:00
+datetime: 2026-12-09T08:40:19.147+09:00
+action: approve
+slug: 2026-12-09-mwf-fe96379a3e20575d658ddb096c11080a3e92db1a97311af6563a5bede017472c
+reviewed_by: 三谷
+date: 2026-12-09
+
