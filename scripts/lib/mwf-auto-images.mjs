@@ -36,6 +36,16 @@ export function revokeImageRejection({root,topic,now=()=>new Date()}){
  journal.write({status:'regeneration-authorized',topicId:topic.id,topicVersion:version,operation:AUTO_IMAGE_OPERATION_VERSION,revokedRejections})
  return{status:'revoked',topicId:topic.id,topicVersion:version,revokedHash:state.hash,revocationsUsed:revokedRejections.length,revocationsRemaining:MAX_IMAGE_REJECTION_REVOCATIONS-revokedRejections.length}
 }
+// Read-only: true when this exact adopted topic version already passed selection and a Human has since revoked
+// its image rejection. Any missing, mismatched or unreadable evidence means false (the normal precheck applies).
+export function imageRegenerationAuthorized({root,topic}){
+ try{
+  const version=topicContentVersion(topic),dir=join(root,'generated-images')
+  if(topic.serverTopicVersion!==version||!existsSync(join(dir,`image-${version}.json`)))return false
+  const state=durableState(dir,`image-${version}`).read()
+  return state?.topicId===topic.id&&state.topicVersion===version&&state.operation===AUTO_IMAGE_OPERATION_VERSION&&Array.isArray(state.revokedRejections)&&state.revokedRejections.length>0
+ }catch{return false}
+}
 export function validateGeneratedPng(encoded){
  if(typeof encoded!=='string'||encoded.length>7*1024*1024||!/^([A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded))throw Error('image_invalid')
  const bytes=Buffer.from(encoded,'base64')

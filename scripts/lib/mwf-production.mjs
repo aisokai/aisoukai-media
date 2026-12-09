@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {createAutoImages} from './mwf-auto-images.mjs'
+import {createAutoImages,imageRegenerationAuthorized} from './mwf-auto-images.mjs'
 import {openDeliveryStore} from './mwf-delivery.mjs'
 import {createCandidateSupply} from './mwf-candidate-supply.mjs'
 import {metadataTopicOverlap} from './mwf-topic-overlap.mjs'
@@ -31,6 +31,8 @@ function calendarDate(value){
  const time=Date.parse(`${value}T00:00:00Z`)
  return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===value
 }
+const titleKey=value=>value.normalize('NFKC').toLowerCase().replace(/\s/g,'')
+function duplicateEntry(topic,entries){return entries.find(e=>e.metadata.source_topic_id===topic.id||titleKey(e.metadata.title)===titleKey(String(topic.title_candidate??topic.title)))}
 export function currentMwfSlot(now=new Date()){const d=new Date(+now+9*3600000);return[1,3,5].includes(d.getUTCDay())&&d.getUTCHours()*60+d.getUTCMinutes()>=510?`${d.toISOString().slice(0,10)}T08:30:00+09:00`:null}
 export function createGithubServerTransport({spawnImpl,native,request}){
  return async function authenticateRequest(url,options){
@@ -87,10 +89,13 @@ export function createProductionRuntime({recoveryTopic,backfill,candidateSupplyE
  }
  function cached(key){try{return readOpaqueRegular(join(root,'mac-draft-prechecks.jsonl')).toString('utf8').split('\n').filter(Boolean).map(v=>JSON.parse(v)).filter(v=>v.key===key).at(-1)}catch(error){if(error.code==='ENOENT')return null;throw Error('draft_precheck_cache_invalid')}}
  function remember(value){const fd=openSync(join(root,'mac-draft-prechecks.jsonl'),constants.O_WRONLY|constants.O_CREAT|constants.O_APPEND|constants.O_NOFOLLOW,0o600);try{writeSync(fd,JSON.stringify(value)+'\n');fsyncSync(fd)}finally{closeSync(fd)}}
- async function precheck(topic,comparisonHash){
+ async function precheck(topic,comparisonHash,{regeneration=false}={}){
   if(isProtectedEditorialInput(topic))return{status:'hold',reason:'protected_topic'}
   const data=await localComparisons();if(data.hash!==comparisonHash)return{status:'hold',reason:'comparison_evidence_changed'};if(data.entries.some(e=>!e.metadata||isProtectedEditorialInput(e.metadata)))return{status:'hold',reason:'comparison_metadata_incomplete'}
-  if(data.entries.some(e=>e.metadata.source_topic_id===topic.id||e.metadata.title.normalize('NFKC').toLowerCase().replace(/\s/g,'')===String(topic.title_candidate??topic.title).normalize('NFKC').toLowerCase().replace(/\s/g,'')))return{status:'hold',reason:'duplicate_metadata'}
+  const duplicate=duplicateEntry(topic,data.entries);if(duplicate)return{status:'hold',reason:'duplicate_metadata',matchedPath:duplicate.path}
+  // An authorized image regeneration keeps the verdict it passed at selection: the AI overlap judgement (and its
+  // cached holds) is not consulted again. The exact checks above still apply, and nothing is written to the cache.
+  if(regeneration)return{status:'clear'}
   const legacyKey=inventoryHash(`${topicContentVersion(topic)}:${comparisonHash}`),key=inventoryHash(`${PRECHECK_REQUEST_VERSION}:${legacyKey}`)
   const current=cached(key);if(current)return{...current,requestVersion:PRECHECK_REQUEST_VERSION}
   // Retain prior-model holds without re-labeling them as current-model evidence.
@@ -141,7 +146,13 @@ export function createProductionRuntime({recoveryTopic,backfill,candidateSupplyE
  const autoImages=createAutoImages({root,github,now,enabled:autoImagesEnabled&&Boolean(env.OPENAI_API_KEY),request:(url,options)=>{if(!['https://api.openai.com/v1/images/generations','https://api.openai.com/v1/chat/completions'].includes(url))throw Error('image_endpoint_rejected');return request(url,{...options,headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'}})},publicRequest:(url,options)=>{if(!/^https:\/\/aisoukai-media\.vercel\.app\/images\/library\/generated\/[a-f0-9]{64}\.png$/.test(url))throw Error('image_public_endpoint_rejected');return request(url,options)}})
  const generate=async({slot,topic,idempotencyKey,resumeImageWait=false})=>{
   if(!topic||isProtectedEditorialInput(topic)||!env.OPENAI_API_KEY)return{status:'not-generated'}
-  const prepared=await server().prepare({slot,publicationMode:backfill?'draft-only':undefined,topicId:topic.id,topicVersion:topicContentVersion(topic)});if(prepared.status!=='ready'||prepared.topicVersion!==topicContentVersion(topic)||precheckDraftDisposition(await precheck(topic,prepared.comparisonHash))==='hold')return{status:'not-generated'}
+  const prepared=await server().prepare({slot,publicationMode:backfill?'draft-only':undefined,topicId:topic.id,topicVersion:topicContentVersion(topic)})
+  if(prepared.status!=='ready'||prepared.topicVersion!==topicContentVersion(topic)){
+   let match;if(prepared.reason==='duplicate_metadata')try{match=duplicateEntry(topic,(await localComparisons()).entries)?.path}catch{}
+   return{status:'not-generated',reason:prepared.reason??'server_prepare_pending',match}
+  }
+  const checked=await precheck(topic,prepared.comparisonHash,{regeneration:imageRegenerationAuthorized({root,topic})})
+  if(precheckDraftDisposition(checked)==='hold')return{status:'not-generated',reason:checked.reason,match:checked.matchedPath}
   const title=String(topic.title_candidate??topic.title??'').trim(),category=String(topic.category??'その他');if(!title)return{status:'not-generated'}
   let selectedImage=await approvedImage(topic)
   if(autoImagesEnabled&&selectedImage.image_selection_status==='missing'){const image=await autoImages(topic,{adoptionVerified:true,deploymentOnly:resumeImageWait});if(image.status!=='ready')return{status:'not-generated',reason:image.reason.startsWith('image_')?image.reason:`image_${image.reason.replaceAll('-','_')}`};selectedImage=image.image}

@@ -1,0 +1,91 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtempSync,readFileSync,existsSync,writeFileSync,mkdirSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {runMwfCli} from '../scripts/ops-mwf.mjs'
+import {openDeliveryStore,deliveryId,runDelivery} from '../scripts/lib/mwf-delivery.mjs'
+import {durableState} from '../scripts/lib/mwf-candidate-supply.mjs'
+import {AUTO_IMAGE_OPERATION_VERSION} from '../scripts/lib/mwf-auto-images.mjs'
+import {inventoryHash,comparisonSet} from '../scripts/lib/mwf-inventory.mjs'
+import {topicContentVersion} from '../src/lib/tieredPublication.mjs'
+// Synthetic state and transports only.
+const slot='2026-09-14T08:30:00+09:00',base={id:'topic',title:'Synthetic',category:'その他',status:'approved'},version=topicContentVersion(base)
+const OLD_PATH='content/posts/2026-08-01-synthetic-old.md'
+function fixture({decision='related',entries=[],prepare}={}){
+ const root=mkdtempSync(join(tmpdir(),'mwf-precheck-recovery-')),inventoryRaw=JSON.stringify({payload:{schema:2,entries,quarantine:[],usedTopicIds:[]}}),calls=[]
+ let raw
+ const options={candidateSupplyEnabled:false,autoImagesEnabled:false,inventoryAnchor:inventoryHash(inventoryRaw),readText:()=>inventoryRaw,now:()=>new Date('2026-09-15T03:00:00Z'),
+  env:{MWF_STATE_ROOT:root,MWF_TOPICS_PATH:'/synthetic/topics.csv',MWF_INVENTORY_PATH:'/synthetic/inventory.json',MWF_RUNNER_VERSION:'a'.repeat(40),OPENAI_API_KEY:'synthetic-generator-key',TELEGRAM_BOT_TOKEN:'synthetic-bot',TELEGRAM_CHAT_ID:'synthetic-teacher'},
+  serverClient:{prepare:prepare??(async({topicVersion})=>({status:'ready',topicVersion,comparisonHash:comparisonSet(entries).hash})),reflect:async item=>({authenticated:true,source:'production-admin',path:item.path,originBlob:item.blob,blob:item.blob,contentVersion:item.contentVersion,reviewable:true,published:false})},
+  spawnImpl:(command,args,spawnOptions)=>{
+   if(command==='/opt/homebrew/bin/gh'){
+    const endpoint=args[5];let value
+    if(endpoint.includes('/git/ref/'))value={object:{sha:'a'.repeat(40)}}
+    else if(endpoint.includes('/content/posts?')||endpoint.includes('/data/mwf/claims?'))value=[]
+    else value={encoding:'base64',content:Buffer.from(JSON.stringify({images:[]})).toString('base64')}
+    return{status:0,stdout:JSON.stringify(value)}
+   }
+   const op=args[0];if(op==='status')return{status:0,stdout:''};if(op==='show')return{status:1,stdout:''};if(op==='hash-object'){raw=spawnOptions.input;return{status:0,stdout:'b'.repeat(40)}};const path=openDeliveryStore(root).read()[0]?.path;return{status:0,stdout:op==='rev-parse'?'a'.repeat(40):op==='write-tree'?'c'.repeat(40):op==='commit-tree'?'d'.repeat(40):op==='diff-tree'?path:op==='ls-remote'?`${'d'.repeat(40)} refs/heads/main\n`:''}
+  },
+  fetchImpl:async(url,request)=>{calls.push({url,request});if(url.includes('openai.com')){const input=JSON.parse(request.body),check=input.messages[0].role==='system';return{ok:true,status:200,json:async()=>({id:'actual-generator',choices:[{finish_reason:'stop',message:{content:check?JSON.stringify({decision}):'## Synthetic\nPublic editorial.'}}]})}}return{ok:true,json:async()=>({ok:true,result:{message_id:1}})}}}
+ const store=openDeliveryStore(root)
+ const failed=(topic={...base,serverTopicVersion:version})=>store.save({id:deliveryId(slot,base.id),slot,topicId:base.id,topic,state:'generation-failed',stage:'generation',generationReason:null})
+ const journal=value=>durableState(join(root,'generated-images'),`image-${version}`).write({status:'regeneration-authorized',topicId:base.id,topicVersion:version,operation:AUTO_IMAGE_OPERATION_VERSION,revokedRejections:[{hash:'a'.repeat(64),revokedAt:'2026-09-14T05:00:00.000Z'}],...value})
+ const run=async()=>{let out;const code=await runMwfCli(['--production','--recover-topic',base.id],{productionOptions:options,wait:async()=>{},monotonicNow:()=>0,output:value=>{out=value}});return{code,out}}
+ const aiChecks=()=>calls.filter(c=>c.url.includes('openai.com')&&JSON.parse(c.request.body).messages[0].role==='system').length
+ return{root,options,calls,store,failed,journal,run,aiChecks,getRaw:()=>raw,item:()=>store.read()[0]}
+}
+test('a precheck stop is recorded on the delivery record with its decision',async()=>{
+ for(const [decision,reason] of [['related','precheck_related'],['other','precheck_unknown']]){
+  const f=fixture({decision});f.failed();const {code,out}=await f.run()
+  assert.equal(code,1);assert.equal(f.item().state,'generation-failed');assert.equal(f.item().generationReason,reason);assert.equal(out.items[0].generationReason,reason);assert.equal(f.getRaw(),undefined)
+ }
+})
+test('a server prepare stop is recorded on the delivery record',async()=>{
+ const f=fixture({prepare:async()=>({status:'hold',reason:'prepare_evidence_stale'})});f.failed();await f.run()
+ assert.equal(f.item().generationReason,'prepare_evidence_stale');assert.equal(f.aiChecks(),0)
+ const silent=fixture({prepare:async()=>({status:'unavailable'})});silent.failed();await silent.run()
+ assert.equal(silent.item().generationReason,'server_prepare_pending')
+})
+test('an exact duplicate records the matched article path, and later success clears it',async()=>{
+ const entries=[{path:OLD_PATH,source:'canonical',blob:'e'.repeat(64),gitBlob:'f'.repeat(40),quarantine:false,metadata:{title:'Synthetic',category:'その他'}}]
+ for(const prepare of [undefined,async()=>({status:'hold',reason:'duplicate_metadata'})]){
+  const f=fixture({entries,prepare});f.failed();f.journal();const {out}=await f.run()
+  assert.equal(f.item().generationReason,'duplicate_metadata');assert.equal(f.item().generationMatch,OLD_PATH);assert.equal(out.items[0].generationMatch,OLD_PATH);assert.equal(f.getRaw(),undefined)
+ }
+ const store=openDeliveryStore(mkdtempSync(join(tmpdir(),'mwf-precheck-clear-')))
+ store.save({id:deliveryId(slot,base.id),slot,topicId:base.id,state:'generation-failed',stage:'generation',generationReason:'duplicate_metadata',generationMatch:OLD_PATH})
+ await runDelivery({store,slot,onlyTopic:base.id,topicId:base.id,adapters:{generate:async()=>({status:'not-generated',reason:'precheck_related'})}})
+ assert.equal(store.read()[0].generationReason,'precheck_related');assert.equal(store.read()[0].generationMatch,null)
+})
+test('an authorized image regeneration is not stopped by a new or cached overlap judgement',async()=>{
+ for(const cached of [false,true]){
+  const f=fixture();f.failed();f.journal()
+  const cache=join(f.root,'mac-draft-prechecks.jsonl'),key=inventoryHash(`json-context-v3-luna:${inventoryHash(`${version}:${comparisonSet([]).hash}`)}`),line=JSON.stringify({key,status:'hold',reason:'precheck_related',httpStatus:200})+'\n'
+  if(cached)writeFileSync(cache,line)
+  const {code}=await f.run()
+  assert.equal(code,0);assert.equal(f.item().state,'notified');assert.equal(f.item().generationReason,null);assert.equal(f.aiChecks(),0);assert.match(f.getRaw(),/draft: true/);assert.match(f.getRaw(),/reviewed: false/)
+  // No clear verdict is fabricated in the precheck cache.
+  if(cached)assert.equal(readFileSync(cache,'utf8'),line);else assert.equal(existsSync(cache),false)
+ }
+})
+test('the exemption also covers later states of the same authorized regeneration',async()=>{
+ for(const status of ['saved','deployed-pending','ready','rejected']){const f=fixture();f.failed();f.journal({status});await f.run();assert.equal(f.aiChecks(),0,status)}
+})
+test('without matching revocation evidence the precheck still applies',async()=>{
+ const cases={
+  noJournal:f=>f.failed(),
+  neverRevoked:f=>{f.failed();f.journal({status:'rejected',revokedRejections:undefined})},
+  emptyHistory:f=>{f.failed();f.journal({revokedRejections:[]})},
+  otherTopic:f=>{f.failed();f.journal({topicId:'other'})},
+  otherVersion:f=>{f.failed();f.journal({topicVersion:'0'.repeat(64)})},
+  otherOperation:f=>{f.failed();f.journal({operation:'other'})},
+  neverPassedSelection:f=>{f.failed(base);f.journal()},
+  corruptJournal:f=>{f.failed();mkdirSync(join(f.root,'generated-images'),{recursive:true});writeFileSync(join(f.root,'generated-images',`image-${version}.json`),'{')},
+ }
+ for(const [name,arrange] of Object.entries(cases)){
+  const f=fixture();arrange(f);await f.run()
+  assert.equal(f.aiChecks(),1,name);assert.equal(f.item().state,'generation-failed',name);assert.equal(f.item().generationReason,'precheck_related',name);assert.equal(f.getRaw(),undefined,name)
+ }
+})
