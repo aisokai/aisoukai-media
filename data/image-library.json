@@ -4174,6 +4174,51 @@
         "request_id": "req_9420f77d58e3443a8e17b8370b5000a9",
         "visual_review_id": "chatcmpl-Esz1dyvnXi1zoF7Bjl5JeytO26dSV"
       }
+    },
+    {
+      "id": "denture-care-case-20261211",
+      "path": "/images/library/general/denture-care-case.png",
+      "category": "general",
+      "title": "入れ歯の洗い方と保管の手順：毎日のお手入れの基本",
+      "tags": [
+        "入れ歯",
+        "保管",
+        "お手入れ"
+      ],
+      "alt": "蓋を閉めた入れ歯ケースとタオル、水の入ったコップのイラスト",
+      "width": 1920,
+      "height": 896,
+      "format": "png",
+      "sha256": "ecfb283ee6f25ac0f8ab55fac170ac5673ee18d0873c5b0f66062a848466987c",
+      "content_sha256": "ecfb283ee6f25ac0f8ab55fac170ac5673ee18d0873c5b0f66062a848466987c",
+      "git_blob": "522666e82b9f746b912bfefb219f01e53ac3ab78",
+      "source_filename": "denture-care-case.png",
+      "license_status": "pending_review",
+      "license_source": "Muse image generation",
+      "license_note": "2026-12-11にMuseの画像生成でこの記事用に作成し、上下の余白を切り取った。第三者素材・患者情報は入力していない。先生が具体画像の登録を指示。利用条件の独立確認、第三者権利の非侵害や医学的正確性の保証、記事の公開審査は未完了。",
+      "usage_status": "active",
+      "created_at": "2026-12-11T00:00:00.000Z",
+      "updated_at": "2026-12-11T00:00:00.000Z",
+      "generation_provenance": {
+        "generator": "Muse image generation",
+        "generated_on": "2026-12-11",
+        "post_processing": "top_bottom_margin_crop",
+        "content_sha256": "ecfb283ee6f25ac0f8ab55fac170ac5673ee18d0873c5b0f66062a848466987c",
+        "width": 1920,
+        "height": 896,
+        "format": "png"
+      },
+      "draft_use_authorization": {
+        "topic_id": "TOPIC-20261113-006",
+        "content_sha256": "ecfb283ee6f25ac0f8ab55fac170ac5673ee18d0873c5b0f66062a848466987c",
+        "evidence": "teacher_20261211_approved_specific_image: 先生が2026-12-11に入れ歯記事の画像を別に用意するよう指示し、提示された具体画像を見て「この画像で登録して」と承認"
+      },
+      "topic_assignment": {
+        "topic_id": "TOPIC-20261113-006",
+        "title": "入れ歯の洗い方と保管の手順：毎日のお手入れの基本",
+        "status": "visually_matched",
+        "evidence": "2026-12-11に画像の実物を確認（蓋を閉めた淡い青緑色のケース、畳んだタオル、水の入ったコップ。装飾として丸いトレーと葉の小枝。入れ歯・歯・人物・手・文字・ロゴ・手順描写なし）。同日、先生が具体画像の登録を承認。記事は未作成。"
+      }
     }
   ]
 }
