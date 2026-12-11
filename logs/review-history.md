@@ -986,3 +986,11 @@ slug: 2026-12-09-mwf-fe96379a3e20575d658ddb096c11080a3e92db1a97311af6563a5bede01
 reviewed_by: 三谷
 date: 2026-12-09
 
+## 2026-12-11T19:03:44.995+09:00
+datetime: 2026-12-11T19:03:44.995+09:00
+action: approve
+slug: 2026-12-11-case-0016
+reviewed_by: 三谷
+date: 2026-12-11
+publish_at: 2026-12-11
+
