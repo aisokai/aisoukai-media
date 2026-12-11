@@ -88,7 +88,7 @@ export function deliveryStatus(store, now = new Date(), onlyTopic) {
   while (+next <= +now || ![1,3,5].includes(new Date(+next + 9*3600000).getUTCDay())) next = new Date(+next + 86400000)
   return { nextScheduledAt: next.toISOString(), status: items.length ? 'tracked' : 'not-run', schedule: 'Mon/Wed/Fri 08:30 Asia/Tokyo',
     lastSuccessAt: items.filter(i => i.state === 'notified').map(i => i.notifiedAt).sort().at(-1) ?? null,
-    items: items.map(({ id, slot, topicId, state, stage, updatedAt, contentVersion, generationReason }) => ({ id, slot, topicId, state, stage, updatedAt, contentVersion, ...(generationReason?{generationReason}:{}) })) }
+    items: items.map(({ id, slot, topicId, state, stage, updatedAt, contentVersion, generationReason, generationMatch }) => ({ id, slot, topicId, state, stage, updatedAt, contentVersion, ...(generationReason?{generationReason}:{}), ...(generationMatch?{generationMatch}:{}) })) }
 }
 export function summarizeIntakeHolds(holds){
  const counts={adoptionMissing:0,adoptionUnverified:0,adoptionUnavailable:0,comparisons:0,dateInvalid:0,duplicate:0,precheck:0,other:0}
@@ -151,7 +151,7 @@ export async function runDelivery({ store, slot, topicId, adapters, retryOnly = 
               save({ state: 'generating', stage: 'generation' })
               result = await adapters.generate({ idempotencyKey: item.id, topicId: item.topicId, slot: item.slot, topic: item.topic, resumeImageWait })
               if (result?.status === 'generated') break
-              save({ state: result?.status === 'not-generated' ? 'generation-failed' : 'generation-unknown',generationReason:typeof result?.reason==='string'&&/^[a-z_]{1,80}$/.test(result.reason)?result.reason:null })
+              save({ state: result?.status === 'not-generated' ? 'generation-failed' : 'generation-unknown',generationReason:typeof result?.reason==='string'&&/^[a-z_]{1,80}$/.test(result.reason)?result.reason:null,generationMatch:typeof result?.match==='string'&&/^content\/posts\/[A-Za-z0-9_.-]{1,200}\.md$/.test(result.match)?result.match:null })
               // Only a proven no-article-call deployment wait is safe to continue.
               if (item.state !== 'generation-failed' || item.generationReason !== 'image_deployment_pending') break
               resumeImageWait = true
@@ -162,7 +162,7 @@ export async function runDelivery({ store, slot, topicId, adapters, retryOnly = 
             store.artifact(item.id, raw)
             save({generatedAt:new Date().toISOString()})
           }
-          save({ state: 'saved', stage: 'sync', generationReason:null, ...validateDraft(raw, verificationSecret), path: `content/posts/${item.slot.slice(0,10)}-mwf-${item.id}.md` })
+          save({ state: 'saved', stage: 'sync', generationReason:null, generationMatch:null, ...validateDraft(raw, verificationSecret), path: `content/posts/${item.slot.slice(0,10)}-mwf-${item.id}.md` })
         }
         if (!raw || validateDraft(raw, verificationSecret).blob !== item.blob) throw new Error('artifact_mismatch')
         if (item.deliveryMode!=='backfill' && item.state==='saved' && !item.reviewAttempted && adapters.review) {
