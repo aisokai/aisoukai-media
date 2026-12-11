@@ -122,7 +122,7 @@ test('proven invalid legacy request is repaired once under new key without chang
 
 test('cached ambiguous creates one unreviewed draft and review request after exact server reflection without rechecking provider',async()=>{
  const {writeFileSync}=await import('node:fs'),{topicContentVersion}=await import('../src/lib/tieredPublication.mjs'),{PRECHECK_REQUEST_VERSION}=await import('../scripts/lib/mwf-precheck.mjs')
- for(const requestVersion of [PRECHECK_REQUEST_VERSION,'json-context-v2']){
+ for(const requestVersion of [PRECHECK_REQUEST_VERSION]){
  const f=fixture(),legacyKey=inventoryHash(`${topicContentVersion(f.topic)}:${comparisonSet([]).hash}`),key=inventoryHash(`${requestVersion}:${legacyKey}`)
  writeFileSync(join(f.root,'mac-draft-prechecks.jsonl'),JSON.stringify({key,status:'hold',reason:'precheck_ambiguous',httpStatus:200,errorCode:'unknown'})+'\n')
  let result
@@ -141,12 +141,14 @@ test('related, rejected and unknown prechecks never generate',async()=>{
  }
 })
 
-test('ambiguous evidence under legacy key is preserved and cannot gain versioned provenance',async()=>{
+test('ambiguous evidence under legacy key is preserved and rejudged once under the new request version',async()=>{
  const {writeFileSync,readFileSync}=await import('node:fs'),{topicContentVersion}=await import('../src/lib/tieredPublication.mjs')
  const f=fixture(),path=join(f.root,'mac-draft-prechecks.jsonl'),key=inventoryHash(`${topicContentVersion(f.topic)}:${comparisonSet([]).hash}`),raw=JSON.stringify({key,status:'hold',reason:'precheck_ambiguous',httpStatus:200,requestVersion:'json-context-v2'})+'\n'
  writeFileSync(path,raw);let result
- await runMwfCli(['--production'],{productionOptions:f.options,output:v=>result=v})
- assert.equal(result.items.length,0);assert.equal(result.candidateHolds[0].reason,'precheck_ambiguous');assert.equal(f.calls.filter(c=>!c.url.includes('telegram')).length,0);assert.equal(readFileSync(path,'utf8'),raw)
+ let calls=0
+ f.options.fetchImpl=async url=>{if(url.includes('telegram'))return{ok:true,json:async()=>({ok:true,result:{message_id:1}})};calls++;return{status:200,ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:'{"decision":"related"}'}}]})}}
+ for(let i=0;i<2;i++)await runMwfCli(['--production'],{productionOptions:f.options,output:v=>result=v})
+ assert.equal(calls,1);assert.equal(result.items.length,0);assert.equal(result.candidateHolds[0].reason,'precheck_related');assert.ok(readFileSync(path,'utf8').startsWith(raw))
 })
 
 test('Mac selects next topic after Human approval using receipts and metadata only',async()=>{

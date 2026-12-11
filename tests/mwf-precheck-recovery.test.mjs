@@ -9,6 +9,7 @@ import {durableState} from '../scripts/lib/mwf-candidate-supply.mjs'
 import {AUTO_IMAGE_OPERATION_VERSION} from '../scripts/lib/mwf-auto-images.mjs'
 import {inventoryHash,comparisonSet} from '../scripts/lib/mwf-inventory.mjs'
 import {topicContentVersion} from '../src/lib/tieredPublication.mjs'
+import {PRECHECK_REQUEST_VERSION} from '../scripts/lib/mwf-precheck.mjs'
 // Synthetic state and transports only.
 const slot='2026-09-14T08:30:00+09:00',base={id:'topic',title:'Synthetic',category:'その他',status:'approved'},version=topicContentVersion(base)
 const OLD_PATH='content/posts/2026-08-01-synthetic-old.md'
@@ -62,7 +63,7 @@ test('an exact duplicate records the matched article path, and later success cle
 test('an authorized image regeneration is not stopped by a new or cached overlap judgement',async()=>{
  for(const cached of [false,true]){
   const f=fixture();f.failed();f.journal()
-  const cache=join(f.root,'mac-draft-prechecks.jsonl'),key=inventoryHash(`json-context-v3-luna:${inventoryHash(`${version}:${comparisonSet([]).hash}`)}`),line=JSON.stringify({key,status:'hold',reason:'precheck_related',httpStatus:200})+'\n'
+  const cache=join(f.root,'mac-draft-prechecks.jsonl'),key=inventoryHash(`${PRECHECK_REQUEST_VERSION}:${inventoryHash(`${version}:${comparisonSet([]).hash}`)}`),line=JSON.stringify({key,status:'hold',reason:'precheck_related',httpStatus:200})+'\n'
   if(cached)writeFileSync(cache,line)
   const {code}=await f.run()
   assert.equal(code,0);assert.equal(f.item().state,'notified');assert.equal(f.item().generationReason,null);assert.equal(f.aiChecks(),0);assert.match(f.getRaw(),/draft: true/);assert.match(f.getRaw(),/reviewed: false/)
@@ -88,4 +89,22 @@ test('without matching revocation evidence the precheck still applies',async()=>
   const f=fixture();arrange(f);await f.run()
   assert.equal(f.aiChecks(),1,name);assert.equal(f.item().state,'generation-failed',name);assert.equal(f.item().generationReason,'precheck_related',name);assert.equal(f.getRaw(),undefined,name)
  }
+})
+
+const verdictKey=inventoryHash(`${version}:${comparisonSet([]).hash}`)
+const cacheLine=(key,reason)=>JSON.stringify({key,status:'hold',reason,httpStatus:200,errorCode:'unknown'})+'\n'
+test('holds judged under older criteria never block the new request version',async()=>{
+ const keys={v2:inventoryHash(`json-context-v2:${verdictKey}`),v3:inventoryHash(`json-context-v3-luna:${verdictKey}`),unversioned:verdictKey}
+ for(const [name,key] of Object.entries(keys))for(const reason of name==='unversioned'?['precheck_related','precheck_ambiguous']:['precheck_related','precheck_ambiguous','precheck_unknown']){
+  const f=fixture({decision:'clear'});f.failed();const path=join(f.root,'mac-draft-prechecks.jsonl'),old=cacheLine(key,reason);writeFileSync(path,old)
+  const {code}=await f.run()
+  assert.equal(code,0,name);assert.equal(f.aiChecks(),1,name);assert.equal(f.item().state,'notified',name);assert.match(f.getRaw(),/reviewed: false/)
+  assert.ok(readFileSync(path,'utf8').startsWith(old),name)
+ }
+})
+test('a hold judged under the new request version is reused without another provider call',async()=>{
+ const f=fixture({decision:'clear'});f.failed()
+ writeFileSync(join(f.root,'mac-draft-prechecks.jsonl'),cacheLine(inventoryHash(`${PRECHECK_REQUEST_VERSION}:${verdictKey}`),'precheck_related'))
+ await f.run()
+ assert.equal(f.aiChecks(),0);assert.equal(f.item().generationReason,'precheck_related');assert.equal(f.getRaw(),undefined)
 })

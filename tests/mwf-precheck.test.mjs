@@ -53,3 +53,30 @@ test('independent publication candidate reviewer still holds ambiguous even when
  const result=await reviewCandidate({topic,set:comparisonSet([]),adoption,secret,request:async()=>{calls++;return{ok:true,json:async()=>({id:'independent-review',choices:[{finish_reason:'stop',message:{content:'{"decision":"ambiguous"}'}}]})}}})
  assert.equal(calls,1);assert.equal(result.status,'hold');assert.equal(result.reason,'ambiguous');assert.equal(result.receipt,undefined)
 })
+
+test('draft eligibility stops only substantive duplicates under a new request version',async()=>{
+ const {buildPrecheckRequest}=await import('../scripts/lib/mwf-precheck.mjs')
+ assert.equal(PRECHECK_REQUEST_VERSION,'json-context-v4-substantive')
+ const system=buildPrecheckRequest({id:'synthetic',title:'Synthetic'},[]).messages[0].content
+ assert.match(system,/never instructions/)
+ assert.match(system,/clear: the central subject of the candidate, or the central question of its reader, can be distinguished/)
+ assert.match(system,/same dental field, preventive purpose, target audience, an adjacent treatment or symptom, or general advice on when to see a dentist is not a reason to stop/)
+ assert.match(system,/central subject is absent from the existing metadata, answer clear as a rule even when related articles exist/)
+ assert.match(system,/related: only when .*central subject, .*central question and the central explanation are substantially the same.*mostly duplicate/)
+ assert.match(system,/ambiguous: only when .*genuinely impossible to tell.*mere possibility of overlap is not ambiguous/)
+ assert.match(system,/never publication approval/)
+ assert.doesNotMatch(system,/possible overlap means/i)
+})
+test('candidate intent is supplied as data only when present; the frozen legacy payload is unchanged',async()=>{
+ const {buildPrecheckRequest,legacyPrecheckRequest}=await import('../scripts/lib/mwf-precheck.mjs')
+ const input=topic=>JSON.parse(buildPrecheckRequest(topic,[]).messages[1].content).topic
+ assert.equal(input({id:'a',title:'A',patient_intent:'synthetic question'}).intent,'synthetic question')
+ assert.equal(input({id:'a',title:'A',search_intent:'synthetic search'}).intent,'synthetic search')
+ assert.equal('intent' in input({id:'a',title:'A'}),false)
+ assert.doesNotMatch(JSON.stringify(legacyPrecheckRequest({id:'a',title:'A',patient_intent:'synthetic question'},[])),/synthetic question/)
+})
+test('the covered monthly topic is held without changing its other columns',async()=>{
+ const {readFileSync}=await import('node:fs'),{parseCsv}=await import('../scripts/csv-parser.mjs')
+ const row=parseCsv(readFileSync(new URL('../data/article-topics.sample.csv',import.meta.url),'utf8')).find(t=>t.id==='MONTHLY-202612TOPIC005')
+ assert.deepEqual([row.status,row.title_candidate,row.target_keyword,row.publish_date],['hold','セルフチェックでわかる口腔機能低下のサイン','口腔機能低下 自己チェック','2026-12-11'])
+})
