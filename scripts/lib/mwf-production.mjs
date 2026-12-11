@@ -7,7 +7,7 @@ import {projectCandidateHold,formatIntakeNotice} from './mwf-intake-notice.mjs'
 import {selectMwfImage,imageShortage,imageShortageNotice} from './mwf-images.mjs'
 import {restorePreservedDraft,syncPreservedDraft} from './mwf-restoration.mjs'
 import {approvedComparisonUpdates} from './mwf-human-comparisons.mjs'
-import {precheckDraftDisposition,classifyPrecheckResponse,projectPrecheckCache,PRECHECK_REQUEST_VERSION,buildPrecheckRequest,canRepairLegacyPrecheck,LEGACY_V2_PRECHECK_REQUEST_VERSION} from './mwf-precheck.mjs'
+import {precheckDraftDisposition,classifyPrecheckResponse,projectPrecheckCache,PRECHECK_REQUEST_VERSION,buildPrecheckRequest,canRepairLegacyPrecheck} from './mwf-precheck.mjs'
 import {serializeMwfArticle} from '../../src/lib/mwfArticleSerialization.mjs'
 // Mac runtime: generation, unreviewed sync and notification only. No admin key,
 // approval signing or publication privilege is loaded or exercised here.
@@ -98,9 +98,9 @@ export function createProductionRuntime({recoveryTopic,backfill,candidateSupplyE
   if(regeneration)return{status:'clear'}
   const legacyKey=inventoryHash(`${topicContentVersion(topic)}:${comparisonHash}`),key=inventoryHash(`${PRECHECK_REQUEST_VERSION}:${legacyKey}`)
   const current=cached(key);if(current)return{...current,requestVersion:PRECHECK_REQUEST_VERSION}
-  // Retain prior-model holds without re-labeling them as current-model evidence.
-  const priorVersion=cached(inventoryHash(`${LEGACY_V2_PRECHECK_REQUEST_VERSION}:${legacyKey}`));if(priorVersion?.status==='hold')return{...priorVersion,requestVersion:LEGACY_V2_PRECHECK_REQUEST_VERSION}
-  const old=cached(legacyKey);if(old&&!canRepairLegacyPrecheck(old,legacyKey,topic,data.entries))return{...projectPrecheckCache(old),requestVersion:'legacy'}
+  // Verdicts of earlier request versions used stricter overlap criteria and are not read. Completed unversioned
+  // verdicts (related/ambiguous) are too; other unversioned records keep the legacy repair conditions.
+  const old=cached(legacyKey);if(old&&!['precheck_related','precheck_ambiguous'].includes(old.reason)&&!canRepairLegacyPrecheck(old,legacyKey,topic,data.entries))return{...projectPrecheckCache(old),requestVersion:'legacy'}
   if(!env.OPENAI_API_KEY)return{status:'hold',reason:'generation_configuration_missing'}
   remember({key,status:'hold',reason:'precheck_unknown'})
   try{const response=await request('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(buildPrecheckRequest(topic,data.entries))});let result;try{result=await response.json()}catch{}const answer={key,requestVersion:PRECHECK_REQUEST_VERSION,...classifyPrecheckResponse(response.status,result)};remember(answer);return answer}catch{return{status:'hold',reason:'precheck_unknown'}}
