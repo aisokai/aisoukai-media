@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +11,7 @@ import matter from 'gray-matter'
 import { buildGmbDraft } from '../scripts/generate-gmb-draft.mjs'
 import { ROOT } from '../scripts/lib/media-queue.mjs'
 import { validateGmbDraft } from '../scripts/lib/gmb-safety/draft-validate.mjs'
-import { appendReviewEvidence, payloadHash, readEvidenceLog } from '../scripts/lib/gmb-safety/evidence.mjs'
+import { appendReviewEvidence, payloadHash, readEvidenceLog, writeAll } from '../scripts/lib/gmb-safety/evidence.mjs'
 import {
   buildEventKey, getPostName, listEvents, markInterruptedSends, putPostName, readEvent, redactExpiredPostNames, redactPostName,
   reserveEvent, updateEvent,
@@ -422,4 +422,33 @@ test('P2-22: generate-gmb-draft --dry-run (blog_summary) は既存0755のstate d
   assert.equal(statSync(d).mode & 0o777, 0o755)
   run([])
   assert.equal(statSync(d).mode & 0o777, 0o700)
+})
+
+test('P2-24: 証拠追記は部分書き込みでも全バイト書き切り、書き込めない場合は記録成功を返さない', () => {
+  // writeAll 単体: 1回に3バイトずつしか進まない書き込みでも全バイトが出る
+  const out = []
+  const partial = (fd, buf, off, len) => { const n = Math.min(3, len); out.push(Buffer.from(buf.subarray(off, off + n))); return n }
+  assert.equal(writeAll(1, 'あいうえお\n', partial), Buffer.byteLength('あいうえお\n'))
+  assert.equal(Buffer.concat(out).toString('utf8'), 'あいうえお\n')
+  assert.throws(() => writeAll(1, 'abc', () => 0), /書き込みが完了しません/)
+  assert.throws(() => writeAll(1, 'abc', () => { throw new Error('ENOSPC') }), /ENOSPC/)
+
+  // appendReviewEvidence 経由: 部分書き込みを注入しても完全な1行が残り、連鎖は intact
+  const state = mkdtempSync(join(tmpdir(), 'gmb-p224-'))
+  const safety = { trusted_identities: [{ ...GEN, role: 'generator' }, { ...REV, role: 'reviewer' }] }
+  const p = { post_kind: 'monthly_notice', location_ref: 'loc-test', draft_text: 't', cta_url: null, source_event_key: 'ek-p224' }
+  const chunked = (fd, buf, off, len) => writeSync(fd, buf, off, Math.min(5, len))
+  const rec = appendReviewEvidence(state, { ...p, payload_hash: payloadHash(p), generator: GEN, reviewer: REV, checks: PASS_CHECKS, policy_version: 'v', result: 'PASS' }, { safety, write: chunked })
+  const log = readEvidenceLog(state)
+  assert.equal(log.intact, true)
+  assert.equal(log.records.length, 1)
+  assert.equal(log.records[0].entry_hash, rec.entry_hash)
+
+  // 書き込み不能（進捗0）なら例外。記録成功を返さず、途中までの行は読み取りで異常扱い
+  const state2 = mkdtempSync(join(tmpdir(), 'gmb-p224b-'))
+  let first = true
+  const failAfterFirst = (fd, buf, off, len) => { if (first) { first = false; return writeSync(fd, buf, off, 5) } return 0 }
+  assert.throws(() => appendReviewEvidence(state2, { ...p, payload_hash: payloadHash(p), generator: GEN, reviewer: REV, checks: PASS_CHECKS, policy_version: 'v', result: 'PASS' }, { safety, write: failAfterFirst }), /書き込みが完了しません/)
+  assert.equal(readEvidenceLog(state2).intact, false)
+  assert.throws(() => appendReviewEvidence(state2, { ...p, payload_hash: payloadHash(p), generator: GEN, reviewer: REV, checks: PASS_CHECKS, policy_version: 'v', result: 'PASS' }, { safety }), /整合性/)
 })

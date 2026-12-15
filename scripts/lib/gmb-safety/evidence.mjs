@@ -8,6 +8,19 @@ import { join } from 'node:path'
 export const REQUIRED_CHECKS = Object.freeze(['medical_ad', 'fact', 'personal_info', 'duplicate', 'length', 'url'])
 export const EVIDENCE_FILE = 'review-evidence.jsonl'
 
+// 全バイトを書き切る。部分書き込みはループで継続し、進捗0・例外・書き込み不足は例外にして記録成功を返さない。
+// write は注入可能（部分書き込みの回帰テスト用）。
+export function writeAll(fd, data, write = writeSync) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8')
+  let off = 0
+  while (off < buf.length) {
+    const n = write(fd, buf, off, buf.length - off)
+    if (!Number.isInteger(n) || n <= 0) throw new Error(`証拠ログへの書き込みが完了しませんでした (${off}/${buf.length} bytes)`)
+    off += n
+  }
+  return off
+}
+
 export function canonicalPayload(p) {
   return JSON.stringify({
     post_kind: p.post_kind ?? null,
@@ -60,7 +73,7 @@ export function isTrustedIdentity(safety, who, role) {
   return (safety?.trusted_identities ?? []).some((t) => t.identity === who?.identity && t.family === who?.family && t.role === role)
 }
 
-export function appendReviewEvidence(stateDir, input, { safety } = {}) {
+export function appendReviewEvidence(stateDir, input, { safety, write } = {}) {
   const errors = []
   const { source_event_key, post_kind, location_ref, payload_hash, generator, reviewer, checks, policy_version, result } = input
   for (const [k, v] of Object.entries({ source_event_key, post_kind, location_ref, payload_hash, policy_version })) {
@@ -93,7 +106,7 @@ export function appendReviewEvidence(stateDir, input, { safety } = {}) {
   const rec = { ...body, entry_hash: entryHash(body, prev) }
   // O_NOFOLLOW: 検査後にリンクへ差し替えられてもリンク先へは追記しない
   const fd = openSync(evidencePath(stateDir), fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600)
-  try { writeSync(fd, `${JSON.stringify(rec)}\n`) } finally { closeSync(fd) }
+  try { writeAll(fd, `${JSON.stringify(rec)}\n`, write) } finally { closeSync(fd) }
   return rec
 }
 
