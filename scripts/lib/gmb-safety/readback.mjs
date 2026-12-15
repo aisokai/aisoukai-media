@@ -1,6 +1,6 @@
 // readback.mjs — 作成受付と公開確認の分離。読み戻し状態の判定と再確認スケジュール。
 import { getPostName, listEvents, redactPostName, updateEvent } from './event-store.mjs'
-import { isGmbStopped, triggerGmbStop } from './stop.mjs'
+import { hasStopCode, triggerGmbStop } from './stop.mjs'
 
 // 初回案: 1,5,15,60分, 6時間, 24時間後。24時間で打ち切り（運用上の提案値）
 export const READBACK_SCHEDULE_MIN = Object.freeze([1, 5, 15, 60, 360, 1440])
@@ -34,8 +34,7 @@ const isAuthError = (err) => err?.notSent === true || err?.httpStatus === 401 ||
 export async function runReadbackPass({ stateDir, client, now = Date.now(), onSettled = null }) {
   const out = []
   // 認証異常で停止中は、再試行の読み取りも行わない（先生の確認・停止解除まで）
-  const stop = isGmbStopped({ config: { flags: {} }, stateDir })
-  if (stop.stopped && stop.reason === 'stop_file:AUTH_ERROR') return [{ key: null, result: 'auth_stop_active' }]
+  if (hasStopCode(stateDir, 'AUTH_ERROR')) return [{ key: null, result: 'auth_stop_active' }]
   const settle = async (rec, outcome) => { redactPostName(stateDir, rec.event_key); if (onSettled) await onSettled(rec, outcome) }
   for (const ev of listEvents(stateDir, 'accepted_readback_pending')) {
     const accepted = Date.parse(ev.accepted_at ?? ev.history[ev.history.length - 1].at)

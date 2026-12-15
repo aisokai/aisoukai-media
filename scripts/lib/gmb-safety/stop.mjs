@@ -24,11 +24,15 @@ export function isGmbStopped({ config, stateDir }) {
 
 export function triggerGmbStop(stateDir, code) {
   const safe = STOP_CODES.includes(code) ? code : 'GUARD_BLOCK_CRITICAL'
-  // flag 'wx': 先行停止の理由コードを上書きしない
-  try {
-    writeFileSync(stopPath(stateDir), `${JSON.stringify({ code: safe, at: new Date().toISOString() })}\n`, { flag: 'wx' })
-  } catch (err) {
-    if (err.code !== 'EEXIST') throw err
+  // flag 'wx': 先行停止の理由コードを上書きしない。理由コードごとの記録も別に残す（先行停止があっても各理由を判定できる）
+  for (const path of [stopPath(stateDir), `${stopPath(stateDir)}.${safe}`]) {
+    try {
+      writeFileSync(path, `${JSON.stringify({ code: safe, at: new Date().toISOString() })}\n`, { flag: 'wx' })
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err
+    }
   }
   return safe
 }
+
+export const hasStopCode = (stateDir, code) => existsSync(`${stopPath(stateDir)}.${code}`)

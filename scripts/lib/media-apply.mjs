@@ -191,7 +191,7 @@ export async function applyJob({
     try {
       const sent = await sendGmbPost({
         payload: toGuardPayload(payload), client: gmbClient, stateDir: resolvedState, safetyLoader: loadSafety, publicationCheck: pubCheck,
-        configLoader: loader, approvedBy: job.approved_by, auto: autoApproved, binding: jobBinding(job),
+        configLoader: loader, approvedBy: job.approved_by, auto: autoApproved, binding: jobBinding(job), jobId: job.id,
       })
       // 作成受付 = scheduled（公開確認前）。executed への遷移は読み戻しで公開確認後のみ。
       const accepted = transitionJob(job, 'scheduled', { external_result: { ...sent.externalResult } })
@@ -275,14 +275,36 @@ export function settleJobFromReadback({ eventRecord, outcome, dir, logPath }) {
   return failed
 }
 
-// 終端イベントがあるのに scheduled のまま残ったjob（状態反映途中の中断）をjobへ反映する復旧処理。
+// 終端/受付済みイベントがあるのにjobが追随していない状態（受付直後・状態反映途中の中断）を復旧する。
+// 対象: scheduled（終端イベント）と approved（送信後にscheduled保存前で中断）。送信は一切しない。
 export function reconcileScheduledJobs({ stateDir, dir, logPath }) {
   const settled = []
-  for (const rec of listEvents(stateDir)) {
+  const events = listEvents(stateDir)
+  for (const rec of events) {
     const outcome = { confirmed: 'confirmed', post_rejected: 'post_rejected', unconfirmed: 'unconfirmed' }[rec.state]
     if (!outcome) continue
     const job = settleJobFromReadback({ eventRecord: rec, outcome, dir, logPath })
     if (job) settled.push(job.id)
+  }
+  // 受付直後にjob保存前で中断した approved job を、イベントの状態へ前進させる
+  const byKey = new Map(events.map((r) => [r.event_key, r]))
+  for (const job of listJobs({ dir, status: 'approved' })) {
+    const rec = job.source_event_key ? byKey.get(job.source_event_key) : null
+    if (!rec || rec.job_id !== job.id || ['reserved', 'sending'].includes(rec.state)) continue // 自分のjobが送信権を持つイベントだけ
+    const ref = { publication: 'readback_pending', event_ref: eventRef(rec.event_key) }
+    if (['accepted_readback_pending', 'confirmed'].includes(rec.state)) {
+      let j = transitionJob(job, 'scheduled', { external_result: ref })
+      saveJob(j, { dir, logPath })
+      if (rec.state === 'confirmed') {
+        j = transitionJob(j, 'executed', { executed_at: getJstTimestamp(), external_result: { ...ref, publication: 'confirmed' } })
+        saveJob(j, { dir, logPath })
+      }
+      settled.push(j.id)
+    } else {
+      const j = transitionJob(job, 'failed', { error: { message: `event_${rec.state}`, stop_code: 'SEND_OUTCOME_UNKNOWN' } })
+      saveJob(j, { dir, logPath })
+      settled.push(j.id)
+    }
   }
   return settled
 }

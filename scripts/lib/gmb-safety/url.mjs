@@ -51,7 +51,7 @@ export function buildArticleUrl({ slug, canonicalHost, approvedHosts }) {
 export function extractUrls(text) {
   if (typeof text !== 'string') return []
   // http(s)に限らず、任意スキーム(ftp/javascript/data/mailto/tel)・www始まりも「URL」とみなして共通検証にかける
-  return text.match(/\b(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|tel:|javascript:|data:|www\.)[^\s)）」』]*/gi) ?? []
+  return text.match(/(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|tel:|javascript:|data:|www\.)[^\s)）」』]*/gi) ?? []
 }
 
 // 本文中のURLはCTA URLと完全一致するものだけ許可する（同一の確定URLから生成）

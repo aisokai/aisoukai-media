@@ -7,6 +7,7 @@ import { GMB_POST_KINDS, detectEscalationContent } from './kinds.mjs'
 import { checkBodyUrls, validateGmbUrl } from './url.mjs'
 import { dotted, findValidEvidence, payloadHash } from './evidence.mjs'
 import { isGmbStopped } from './stop.mjs'
+import { readEvent } from './event-store.mjs'
 
 export const SAFETY_CONFIG_PATH = join(ROOT, 'config', 'gmb-safety.json')
 
@@ -42,7 +43,7 @@ export function expectedEventKey(payload) {
 }
 
 // binding: 生成時にjobへ固定した { payload_hash, source_event_key, location_ref }（承認後の差し替え検知）
-export function verifySendConditions({ payload, config, safety, stateDir, auto = false, approvedBy = null, binding = null, publicationCheck = null }) {
+export function verifySendConditions({ payload, config, safety, stateDir, auto = false, approvedBy = null, binding = null, publicationCheck = null, destinationUsed = null }) {
   const blockers = []
   const block = (code, detail = null, critical = false) => blockers.push({ code, detail, critical })
 
@@ -59,13 +60,16 @@ export function verifySendConditions({ payload, config, safety, stateDir, auto =
   else if (!allowed.includes(payload.location_ref)) block('LOCATION_NOT_ALLOWED', null, true)
 
   // 送信先の固定: 拠点の内部参照ごとに、先生が確認した送信先の指紋(account/location由来)が設定されていること
-  if (!safety.destination_fingerprints?.[payload.location_ref]) block('DESTINATION_NOT_PINNED', null, false)
+  const pinnedFp = safety.destination_fingerprints?.[payload.location_ref]
+  if (!pinnedFp) block('DESTINATION_NOT_PINNED', null, false)
+  // 送信準備に使った送信先と、最新の固定設定が一致すること（認証待ち中の設定変更を検知）
+  else if (destinationUsed && destinationUsed !== pinnedFp) block('DESTINATION_CHANGED', null, true)
 
   // 公開確定の再確認（blog連動）: 元記事が今も公開確定・同一版であること
   if (payload.post_kind === 'blog_summary') {
     if (typeof publicationCheck !== 'function') block('PUBLICATION_CHECK_MISSING')
     else {
-      const pc = publicationCheck({ payload, binding })
+      const pc = publicationCheck({ payload, binding, stateDir, safety })
       if (!pc.ok) block('SOURCE_ARTICLE_NOT_PUBLISHED', pc.reason, true)
     }
   }
@@ -102,6 +106,8 @@ export function verifySendConditions({ payload, config, safety, stateDir, auto =
       block('URL_INVALID', 'cta_url_not_in_body')
     }
   }
+  // 既に送信権が使われた元イベントは、送信前(dry-run含む)の検証でも重複として扱う
+  if (stateDir && payload.source_event_key && readEvent(stateDir, payload.source_event_key)) block('DUPLICATE_EVENT', 'already_used')
   if (!payload.source_event_key) block('EVENT_KEY_MISSING')
   else if (expectedEventKey(payload) !== payload.source_event_key) block('EVENT_KEY_MISMATCH', null, true)
   // 承認時にjobへ固定した内容と、送信直前のpayloadの一致（承認後の本文・CTA・拠点・イベント差し替え）

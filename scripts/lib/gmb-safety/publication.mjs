@@ -1,11 +1,12 @@
 // publication.mjs — 送信直前の「元記事が今も公開確定・同一版か」の再確認（既存の正規公開判定を共用）。
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import matter from 'gray-matter'
 import { ROOT } from '../media-queue.mjs'
 import { getContentVersion } from '../../../src/lib/dmpArticleState.mjs'
 import { getPostPublicationStatus, getTodayJst } from '../post-publication-status.mjs'
 import { dotted } from './evidence.mjs'
+import { stateSub } from './state-dir.mjs'
 
 export function slugFromCtaUrl(url) {
   try { return new URL(url).pathname.match(/^\/blog\/([a-z0-9][a-z0-9-]*)$/)?.[1] ?? null } catch { return null }
@@ -13,9 +14,26 @@ export function slugFromCtaUrl(url) {
 
 export function contentVersionOf(data, content) { return dotted(getContentVersion(data, content)) }
 
+// ── 公開確定記録（ローカルで公開可能 ≠ 公開サイトに反映済み）──
+// 本番反映の確認後に、先生または承認済みの実行主体が登録する。slug・記事の内容版・公開先ホストを結び付ける。
+// 追記専用（連番ファイル）。最新が revoked:true なら無効。第1段階はダミー記録でテストする。
+export function recordPublicationConfirmation(stateDir, { slug, contentVersion, host, confirmedBy, revoked = false }) {
+  if (!slug || !contentVersion || !host || !confirmedBy) throw new Error('公開確定記録には slug / contentVersion / host / confirmedBy が必要です')
+  const dir = stateSub(stateDir, 'publications')
+  const n = readdirSync(dir).filter((f) => f.startsWith(`${slug}.`)).length + 1
+  writeFileSync(join(dir, `${slug}.${String(n).padStart(4, '0')}.json`), `${JSON.stringify({ slug, content_version: contentVersion, host, confirmed_by: confirmedBy, revoked, at: new Date().toISOString() })}\n`, { flag: 'wx', mode: 0o600 })
+}
+
+export function findPublicationRecord(stateDir, slug) {
+  const dir = stateSub(stateDir, 'publications')
+  const files = readdirSync(dir).filter((f) => new RegExp(`^${slug}\\.\\d{4}\\.json$`).test(f)).sort()
+  if (files.length === 0) return null
+  try { const r = JSON.parse(readFileSync(join(dir, files[files.length - 1]), 'utf8')); return r.revoked ? null : r } catch { return null }
+}
+
 // 既存の evaluatePostFile と同じく、判定には相対パス content/posts/<slug>.md を渡す
 export function defaultPublicationCheck({ root = ROOT, today = getTodayJst } = {}) {
-  return ({ payload, binding }) => {
+  return ({ payload, binding, stateDir, safety }) => {
     const slug = slugFromCtaUrl(payload.cta_url)
     if (!slug) return { ok: false, reason: 'slug_unresolved' }
     const rel = `content/posts/${slug}.md`
@@ -25,6 +43,11 @@ export function defaultPublicationCheck({ root = ROOT, today = getTodayJst } = {
     const st = getPostPublicationStatus(data, { today: typeof today === 'function' ? today() : today, content, path: rel })
     if (!st.publishable) return { ok: false, reason: `not_publishable:${st.blockers.map((b) => b.code).join(',')}` }
     if (!binding?.source_content_version || binding.source_content_version !== contentVersionOf(data, content)) return { ok: false, reason: 'article_version_changed' }
+    // 公開確定記録: 記事の内容版・公開先ホストが生成時の固定内容と一致していること
+    const rec = stateDir ? findPublicationRecord(stateDir, slug) : null
+    if (!rec) return { ok: false, reason: 'publication_record_missing' }
+    if (rec.content_version !== binding.source_content_version) return { ok: false, reason: 'publication_record_version_mismatch' }
+    if (!(safety?.approved_hosts ?? []).includes(rec.host) || new URL(payload.cta_url).hostname !== rec.host) return { ok: false, reason: 'publication_record_host_mismatch' }
     return { ok: true }
   }
 }

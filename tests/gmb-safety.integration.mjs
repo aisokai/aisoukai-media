@@ -3,17 +3,19 @@
 // 実クライアント(認証情報/Keychain/OAuth)経路には一切到達させない: 全ケースで偽clientを注入し、通知は注入stubのみ。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyJob, settleJobFromReadback } from '../scripts/lib/media-apply.mjs'
 import { runExecutor } from '../scripts/media-executor.mjs'
-import { listJobs, saveJob } from '../scripts/lib/media-queue.mjs'
+import { createJob, listJobs, saveJob, transitionJob } from '../scripts/lib/media-queue.mjs'
 import { SendBlockedError } from '../scripts/lib/gmb-safety/guard.mjs'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { approveMediaJob } from '../scripts/lib/telegram-media-commands.mjs'
 import { buildMediaPendingDigest } from '../scripts/notify-media-pending.mjs'
+import { putPostName, reserveEvent as reserveEv } from '../scripts/lib/gmb-safety/event-store.mjs'
+import { triggerGmbStop } from '../scripts/lib/gmb-safety/stop.mjs'
 import { reconcileScheduledJobs } from '../scripts/lib/media-apply.mjs'
 import { ROOT } from '../scripts/lib/media-queue.mjs'
 import { listEvents, markInterruptedSends, readEvent, reserveEvent, updateEvent } from '../scripts/lib/gmb-safety/event-store.mjs'
@@ -278,7 +280,6 @@ test('Human承認: 下書きが固定内容と異なれば承認拒否。承認�
   assert.throws(() => approveMediaJob({ id: m.job.id, by: '先生', dir: m.dir, logPath: m.logPath }), /固定内容と一致しない/)
   m.rewriteDraft(p)
   assert.equal(approveMediaJob({ id: m.job.id, by: '先生', dir: m.dir, logPath: m.logPath }).status, 'approved')
-  assert.ok(!buildMediaPendingDigest().text.includes('gmb_blog_summary'), '実queue(既存)にも、GMB投稿の種別名・本文を出さない')
 })
 
 test('読み戻しCLI: gmb_readback_live OFF では実API(認証情報)に到達せず、--dry-runもAPI取得なし', () => {
@@ -319,4 +320,73 @@ test('承認記録の条件付き保存: 読み取り後に差し戻されてい
   const j = listJobs({ dir: m.dir })[0]
   saveJob({ ...j, status: 'rejected' }, { dir: m.dir, logPath: m.logPath })
   assert.throws(() => saveJob({ ...j, status: 'approved' }, { dir: m.dir, logPath: m.logPath, expectPrevStatus: 'review_pending' }), /状態が変更されています/)
+})
+
+// ── 3回目レビューの指摘への追加テスト ──
+test('認証待ち中に送信先の固定指紋が変更されたら、準備済みの旧送信先へは送らない（DESTINATION_CHANGED）', async () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  let current = SAFETY
+  const client = fakeClient({ authDelay: async () => { current = { ...SAFETY, destination_fingerprints: { 'loc-dummy-1': 'fp-of-B' } } } })
+  await assert.rejects((await setup(p, { state, client, safetyLoader: () => current })).run(), (e) => e.state === 'denied')
+  assert.equal(client.calls.create, 0)
+  assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).reason, 'stop_file:GUARD_BLOCK_CRITICAL')
+})
+
+test('承認待ちdigest: 承認待ちのGMB宛job(ブログ紹介/月頭/キャンペーン/返信)を全て除外し、他のjobだけ残す（注入queue）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gmb-digest-')); const logPath = join(dir, 'l.jsonl')
+  const mk = (type, channels, text) => {
+    let j = createJob({ type, source: 'manual', sourceText: text, targetChannels: channels, riskLevel: 'low', config: cfg({}) })
+    j = transitionJob(j, 'draft_generated'); j = transitionJob(j, 'review_pending'); saveJob(j, { dir, logPath }); return j
+  }
+  mk('gmb_blog_summary', ['gmb'], 'ブログ紹介本文'); mk('gmb_monthly_notice', ['gmb'], '月頭お知らせ本文'); mk('gmb_campaign', ['gmb'], 'キャンペーン本文')
+  mk('review_reply', ['gmb'], '口コミ返信本文'); const other = mk('internal_notice', ['telegram_internal'], 'GMB以外の内部通知')
+  const d = buildMediaPendingDigest({ dir })
+  assert.equal(d.count, 1); assert.ok(d.text.includes(other.id))
+  for (const t of ['ブログ紹介本文', '月頭お知らせ本文', 'キャンペーン本文', '口コミ返信本文', 'gmb_']) assert.ok(!d.text.includes(t), t)
+})
+
+test('executor dry-run: 重大異常があっても永続停止ファイル・ログを作らない（実行モードでのみ記録）', async () => {
+  const state = newState(); const p = payloadFor({ slug: '2026-12-12-g' }); reviewed(state, p)
+  const m = makeJob(p, { status: 'review_pending' }); m.rewriteDraft(payloadFor({ slug: '2026-12-12-g', draft_text: 'すり替え本文' }))
+  const dry = await runExecutor({ apply: false, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client: fakeClient() })
+  assert.match(dry.halted, /dry-run/)
+  assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).stopped, false, 'dry-runは停止を作らない')
+  const live = await runExecutor({ apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client: fakeClient() })
+  assert.equal(live.halted, 'critical_anomaly'); assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).stopped, true)
+})
+
+test('緊急停止中でも、期限切れの投稿名は実行のたびに無効化される', async () => {
+  const state = newState(); reserveEv(state, 'kz'); putPostName(state, 'kz', 'accounts/a/locations/l/localPosts/old', Date.now() - 26 * 3600_000)
+  triggerGmbStop(state, 'POST_REJECTED')
+  const res = await runExecutor({ apply: true, config: cfg(ON), stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client: fakeClient(), dir: mkdtempSync(join(tmpdir(), 'gmb-q-')) })
+  assert.match(res.skipped, /緊急停止/)
+  const dump = readdirSync(join(state, 'names')).map((f) => readFileSync(join(state, 'names', f), 'utf8')).join('')
+  assert.ok(!dump.includes('localPosts/old'))
+})
+
+test('受付直後にjob保存前で中断した approved job を、イベントの状態へ復旧（送信はしない）', async () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  const client = fakeClient(); const a = await setup(p, { state, client }); await a.run()
+  // job保存前の中断を模擬: jobを approved に戻す（保存ファイルを書き換え）
+  const j = listJobs({ dir: a.dir })[0]; writeFileSync(join(a.dir, `${j.id}.json`), `${JSON.stringify({ ...j, status: 'approved', external_result: null })}\n`)
+  assert.equal(listJobs({ dir: a.dir })[0].status, 'approved')
+  assert.equal(reconcileScheduledJobs({ stateDir: state, dir: a.dir, logPath: a.logPath }).length, 1)
+  assert.equal(listJobs({ dir: a.dir })[0].status, 'scheduled')
+  assert.equal(client.calls.create, 1)
+  await runReadbackPass({ stateDir: state, client, now: Date.now() + 2 * 60_000 })
+  reconcileScheduledJobs({ stateDir: state, dir: a.dir, logPath: a.logPath })
+  assert.equal(listJobs({ dir: a.dir })[0].status, 'executed')
+})
+
+test('先行する別理由の停止があっても、認証異常後は読み戻しのAPI取得を再試行しない', async () => {
+  const state = newState(); triggerGmbStop(state, 'POST_REJECTED'); const calls = []
+  for (const key of ['k1', 'k2']) {
+    reserveEv(state, key); updateEvent(state, key, 'reserved', 'sending'); putPostName(state, key, `accounts/a/locations/l/localPosts/${key}`)
+    updateEvent(state, key, 'sending', 'accepted_readback_pending', { accepted_at: new Date().toISOString(), readback_attempt: 0 })
+  }
+  const client = { async getPost(a) { calls.push(a.postName); throw Object.assign(new Error('401'), { httpStatus: 401 }) } }
+  await runReadbackPass({ stateDir: state, client, now: Date.now() + 2 * 60_000 })
+  assert.equal(calls.length, 1)
+  assert.equal((await runReadbackPass({ stateDir: state, client, now: Date.now() + 3 * 60_000 }))[0].result, 'auth_stop_active')
+  assert.equal(calls.length, 1)
 })

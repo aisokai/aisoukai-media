@@ -75,11 +75,12 @@ export async function runExecutor({
     return { executed: [], skipped: 'gate config なし (全てhuman_gate扱い)' }
   }
   const loader = configLoader ?? (() => config)
+  // 保持期限を過ぎた投稿名の無効化は、緊急停止中でも必ず先に行う（停止の長期化で期限切れの値を残さない）
+  if (stateDir && apply) redactExpiredPostNames(stateDir)
   const preStop = isGmbStopped({ config, stateDir })
   if (preStop.stopped) return { executed: [], skipped: `GMB緊急停止中 (${preStop.reason})` }
   // 前回の未解決（送信中のまま・照合待ち・公開未確認）が残っていれば、解決するまで後続の自動送信を禁止する
   if (stateDir && apply) {
-    redactExpiredPostNames(stateDir) // 期限切れの投稿名を実行のたびに無効化
     reconcileScheduledJobs({ stateDir, dir, logPath }) // 終端なのにscheduledのまま残ったjobを復旧
     markInterruptedSends(stateDir, { olderThanMs: 5 * 60_000 })
     if (listEvents(stateDir).some((r) => ['reconcile_required', 'unconfirmed'].includes(r.state))) {
@@ -115,10 +116,11 @@ export async function runExecutor({
       }
       if (!check.ok) {
         executed.push({ id: job.id, type: job.type, blocked: check.blockers.map((b) => b.code) })
-        appendMediaLog({ event: 'executor_job_blocked', job_id: job.id, codes: check.blockers.map((b) => b.code) }, logPath)
+        if (apply) appendMediaLog({ event: 'executor_job_blocked', job_id: job.id, codes: check.blockers.map((b) => b.code) }, logPath)
         if (check.blockers.some((b) => b.critical)) {
-          if (stateDir) triggerGmbStop(stateDir, 'GUARD_BLOCK_CRITICAL') // 次回実行にも引き継ぐ永続停止
-          halted = 'critical_anomaly'; break
+          // 永続停止は実行モード(apply)のみ。dry-runは表示確認用なので停止を記録せず、結果で伝える
+          if (apply && stateDir) triggerGmbStop(stateDir, 'GUARD_BLOCK_CRITICAL')
+          halted = apply ? 'critical_anomaly' : 'critical_anomaly(dry-run: 停止は記録しません)'; break
         }
         continue
       }

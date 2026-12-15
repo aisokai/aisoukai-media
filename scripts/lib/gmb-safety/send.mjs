@@ -27,10 +27,11 @@ function classifyFailure(err) {
 const CREATE_OK_STATES = Object.freeze(['PROCESSING', 'LIVE'])
 
 export async function sendGmbPost({
-  payload, client, stateDir, safetyLoader, configLoader, approvedBy = null, auto = false, binding = null, publicationCheck = null,
+  payload, client, stateDir, safetyLoader, configLoader, approvedBy = null, auto = false, binding = null, publicationCheck = null, jobId = null,
 }) {
   // 安全設定・gateフラグは検証のたびに再取得する（認証待ち中の取消しを反映）
-  const check = () => verifySendConditions({ payload, config: configLoader(), safety: safetyLoader(), stateDir, auto, approvedBy, binding, publicationCheck })
+  let pinned = null // 送信準備(認証)に使う送信先の指紋。以降の再検証で最新設定との一致を要求する
+  const check = () => verifySendConditions({ payload, config: configLoader(), safety: safetyLoader(), stateDir, auto, approvedBy, binding, publicationCheck, destinationUsed: pinned })
   // 1) 共通検証（失敗時は予約もしない）。重大異常は停止ファイルを作る
   const first = check()
   if (!first.ok) {
@@ -41,8 +42,9 @@ export async function sendGmbPost({
     throw err
   }
   const key = payload.source_event_key
+  pinned = safetyLoader().destination_fingerprints?.[payload.location_ref] ?? null
   // 2) 送信権の確保（元イベント単位で最大1回）
-  const reserved = reserveEvent(stateDir, key, { post_kind: payload.post_kind, payload_hash: payloadHash(payload) })
+  const reserved = reserveEvent(stateDir, key, { post_kind: payload.post_kind, payload_hash: payloadHash(payload), job_id: jobId })
   if (!reserved.ok) throw new SendBlockedError([{ code: 'DUPLICATE_EVENT', detail: reserved.state, critical: false }])
   // 3) 送信前に「送信中」を永続記録（以降の停止・応答不明は再送せず照合待ちに回す）
   const sending = updateEvent(stateDir, key, 'reserved', 'sending')
@@ -50,6 +52,8 @@ export async function sendGmbPost({
   // 4) 認証準備の後・実際のPOST直前に全条件を再検証する（クライアントが呼ぶ）
   const beforeSend = async () => {
     const again = check()
+    again.blockers = again.blockers.filter((b) => b.code !== 'DUPLICATE_EVENT') // 自身の送信権(予約済み)は重複ではない
+    again.ok = again.blockers.length === 0
     if (!again.ok) {
       const e = new Error(`POST直前の再検証で停止: ${again.blockers.map((b) => b.code).join(',')}`)
       e.preflightBlocked = true
@@ -61,7 +65,7 @@ export async function sendGmbPost({
   let result
   try {
     await beforeSend() // 認証を伴わない偽/実クライアントでも最低1回は直前検証する
-    result = await client.createPost({ draftText: payload.draft_text, ctaUrl: payload.cta_url ?? null, locationRef: payload.location_ref, destinationFingerprint: safetyLoader().destination_fingerprints?.[payload.location_ref] ?? null, beforeSend })
+    result = await client.createPost({ draftText: payload.draft_text, ctaUrl: payload.cta_url ?? null, locationRef: payload.location_ref, destinationFingerprint: pinned, beforeSend })
   } catch (err) {
     const { state, stopCode } = classifyFailure(err)
     // 停止ファイルを先に作る（拒否記録だけ残って停止が失われる中断を防ぐ）。運用停止(flag OFF等)は後続全停止にしない

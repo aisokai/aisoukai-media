@@ -19,7 +19,8 @@ import { loadSafetyConfig } from './lib/gmb-safety/guard.mjs'
 import { buildArticleUrl, checkBodyUrls, validateGmbUrl } from './lib/gmb-safety/url.mjs'
 import { buildEventKey } from './lib/gmb-safety/event-store.mjs'
 import { getPostPublicationStatus } from './lib/post-publication-status.mjs'
-import { contentVersionOf } from './lib/gmb-safety/publication.mjs'
+import { contentVersionOf, findPublicationRecord } from './lib/gmb-safety/publication.mjs'
+import { resolveStateDir } from './lib/gmb-safety/state-dir.mjs'
 import { dotted, payloadHash } from './lib/gmb-safety/evidence.mjs'
 
 export const GMB_DRAFTS_DIR = join(ROOT, 'content', 'gmb-drafts')
@@ -53,7 +54,7 @@ export function assertPostPublished(data, { today = getTodayJst(), content = '',
 
 export function buildGmbDraft({
   postType, inputText, postFile = null, locationRef = null, month = null,
-  safety = loadSafetyConfig(), postsDir = POSTS_DIR, today = getTodayJst(),
+  safety = loadSafetyConfig(), postsDir = POSTS_DIR, today = getTodayJst(), publicationRecordLookup = null,
 }) {
   if (!(postType in GMB_POST_TYPES)) {
     throw new Error(`post_type が固定enum外です: "${postType}"`)
@@ -73,11 +74,16 @@ export function buildGmbDraft({
     if (!existsSync(path)) throw new Error(`記事が見つかりません: ${postFile}`)
     const { data, content } = matter(readFileSync(path, 'utf8'))
     assertPostPublished(data, { today, content, path: `content/posts/${slug}.md` }) // 既存の証拠検証と同じ相対パス
-    sourceContentVersion = contentVersionOf(data, content)
-    title = redactSecrets(String(data.title ?? ''))
-    body = redactSecrets(String(data.excerpt ?? ''))
     // 下書き生成時の第1段階URL検証。公開ドメイン未設定・不正なら停止（推測のURLは作らない）
     ctaUrl = buildArticleUrl({ slug, canonicalHost: safety?.canonical_host, approvedHosts: safety?.approved_hosts })
+    sourceContentVersion = contentVersionOf(data, content)
+    // 公開可能(ローカル判定)だけでは足りない: 本番反映済みを示す公開確定記録(slug・内容版・公開先)が必要
+    const rec = publicationRecordLookup ? publicationRecordLookup(slug) : null
+    if (!rec || rec.content_version !== sourceContentVersion || !(safety?.approved_hosts ?? []).includes(rec.host)) {
+      throw new Error('公開確定記録がない、または記事の版・公開先と一致しないため、ブログ連動投稿は生成できません')
+    }
+    title = redactSecrets(String(data.title ?? ''))
+    body = redactSecrets(String(data.excerpt ?? ''))
   }
   if (postType === 'monthly_notice' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '')) {
     throw new Error('monthly_notice には --month YYYY-MM が必要です')
@@ -110,8 +116,8 @@ export function buildGmbDraft({
   return { draftText, ctaUrl, warnings, locationRef, sourceEventKey, sourceContentVersion, payloadHash: payloadHash(payload) }
 }
 
-export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false, locationRef = null, month = null }) {
-  const { draftText, ctaUrl, warnings, sourceEventKey, sourceContentVersion, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, month })
+export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false, locationRef = null, month = null, publicationRecordLookup = null }) {
+  const { draftText, ctaUrl, warnings, sourceEventKey, sourceContentVersion, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, month, publicationRecordLookup })
   const jobType = GMB_POST_TYPES[postType]
 
   let job = createJob({
@@ -174,7 +180,12 @@ function main() {
     process.exit(1)
   }
   try {
-    const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun, locationRef, month })
+    let publicationRecordLookup = null
+    if (postType === 'blog_summary') {
+      const stateDir = resolveStateDir()
+      publicationRecordLookup = (slug) => findPublicationRecord(stateDir, slug)
+    }
+    const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun, locationRef, month, publicationRecordLookup })
     console.log(`✅ GMB投稿下書きを生成しました (${dryRun ? 'dry-run・保存なし' : '保存済み'})`)
     console.log(`   job: ${job.id} [${job.status}] gate=${job.gate_policy}`)
     for (const warning of draft.warnings) console.warn(`   ⚠ ${warning}`)

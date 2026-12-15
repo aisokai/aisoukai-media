@@ -2,6 +2,7 @@
 // 実クライアント・通知・認証情報に到達するフロー（applyJob / executor）は tests/gmb-safety.integration.mjs。
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,7 +18,7 @@ import {
 import { verifySendConditions } from '../scripts/lib/gmb-safety/guard.mjs'
 import { classifyReadback, runReadbackPass } from '../scripts/lib/gmb-safety/readback.mjs'
 import { assertStateDir, stateSub } from '../scripts/lib/gmb-safety/state-dir.mjs'
-import { contentVersionOf, defaultPublicationCheck } from '../scripts/lib/gmb-safety/publication.mjs'
+import { contentVersionOf, defaultPublicationCheck, recordPublicationConfirmation } from '../scripts/lib/gmb-safety/publication.mjs'
 import { assertApprovalBinding } from '../scripts/lib/gmb-safety/binding.mjs'
 import { isGmbStopped } from '../scripts/lib/gmb-safety/stop.mjs'
 import { validateGmbUrl } from '../scripts/lib/gmb-safety/url.mjs'
@@ -88,12 +89,15 @@ test('下書き生成: 既存の正規公開判定を共用（未承認/draft/ar
   writePost(dir, 'future', { date: '2027-12-01', publish_at: '2027-12-01' })
   const stale = writePost(dir, 'stale'); writeFileSync(join(dir, 'stale.md'), readFileSync(join(dir, 'stale.md'), 'utf8').replace('本文です。', '承認後に改変した本文です。'))
   assert.ok(stale)
-  const gen = (post) => buildGmbDraft({ postType: 'blog_summary', postFile: post, locationRef: 'loc-dummy-1', safety: SAFETY, postsDir: dir, today: '2026-12-15' })
+  const lookup = (slug) => { const parsed = matter(readFileSync(join(dir, `${slug}.md`), 'utf8')); return { content_version: contentVersionOf(parsed.data, parsed.content), host: HOST } }
+  const gen = (post, extra = {}) => buildGmbDraft({ postType: 'blog_summary', postFile: post, locationRef: 'loc-dummy-1', safety: SAFETY, postsDir: dir, today: '2026-12-15', publicationRecordLookup: lookup, ...extra })
   for (const n of ['unrev', 'draftst', 'archived', 'rejected', 'future', 'stale']) assert.throws(() => gen(n), /公開確定していません/, n)
+  assert.throws(() => gen('ok', { publicationRecordLookup: () => null }), /公開確定記録/, '本番反映の記録がなければ生成しない')
+  assert.throws(() => gen('ok', { publicationRecordLookup: () => ({ content_version: 'x', host: HOST }) }), /公開確定記録/)
   const d = gen('ok')
   assert.equal(d.ctaUrl, `https://${HOST}/blog/ok`)
   assert.equal(d.sourceEventKey, 'gmb|loc-dummy-1|blog|ok|first-publish', '記事ごとに初回公開イベントは1つ（任意IDで複製できない）')
-  assert.throws(() => buildGmbDraft({ postType: 'blog_summary', postFile: 'ok', locationRef: 'loc-dummy-1', safety: { approved_hosts: [], canonical_host: null }, postsDir: dir, today: '2026-12-15' }), /未設定/)
+  assert.throws(() => buildGmbDraft({ postType: 'blog_summary', postFile: 'ok', locationRef: 'loc-dummy-1', safety: { approved_hosts: [], canonical_host: null }, postsDir: dir, today: '2026-12-15', publicationRecordLookup: lookup }), /未設定/)
   const draftJson = { id: 'a', job_id: 'a', post_type: 'blog_summary', post_kind: 'blog_summary', draft_text: d.draftText, cta_url: d.ctaUrl, gate_policy: 'auto_when_enabled', created_at: 'x', location_ref: 'loc-dummy-1', language: 'ja', source_event_key: d.sourceEventKey, payload_hash: d.payloadHash, external_result: null }
   assert.deepEqual(validateGmbDraft(draftJson, { safety: SAFETY }), [])
   assert.ok(validateGmbDraft({ ...draftJson, draft_text: `${d.draftText}改` }, { safety: SAFETY }).some((e) => /payload_hash/.test(e)))
@@ -291,15 +295,26 @@ test('公開確定の再確認: 承認後に記事が非公開/アーカイブ/�
   {
     const parsed = matter(md)
     const ver = contentVersionOf(parsed.data, parsed.content)
-    const check = defaultPublicationCheck({ root, today: '2026-12-15' })
+    const check0 = defaultPublicationCheck({ root, today: '2026-12-15' })
+    const st0 = newState()
+    const check = (a) => check0({ ...a, stateDir: st0, safety: SAFETY })
     const p = payloadFor(); const b = { ...bindingOf(p), source_content_version: ver }
+    assert.equal(check({ payload: p, binding: b }).reason, 'publication_record_missing', 'ローカルで公開可能でも本番反映の記録がなければ不成立')
+    recordPublicationConfirmation(st0, { slug: '2026-12-01-dummy', contentVersion: ver, host: 'other.clinic-dummy.jp', confirmedBy: 'dummy' })
+    assert.equal(check({ payload: p, binding: b }).reason, 'publication_record_host_mismatch')
+    recordPublicationConfirmation(st0, { slug: '2026-12-01-dummy', contentVersion: 'stale', host: HOST, confirmedBy: 'dummy' })
+    assert.equal(check({ payload: p, binding: b }).reason, 'publication_record_version_mismatch')
+    recordPublicationConfirmation(st0, { slug: '2026-12-01-dummy', contentVersion: ver, host: HOST, confirmedBy: 'dummy' })
     assert.deepEqual(check({ payload: p, binding: b }), { ok: true })
     assert.equal(check({ payload: p, binding: { ...b, source_content_version: 'other' } }).reason, 'article_version_changed')
+    recordPublicationConfirmation(st0, { slug: '2026-12-01-dummy', contentVersion: ver, host: HOST, confirmedBy: 'dummy', revoked: true })
+    assert.equal(check({ payload: p, binding: b }).reason, 'publication_record_missing', '取消し記録で無効')
+    recordPublicationConfirmation(st0, { slug: '2026-12-01-dummy', contentVersion: ver, host: HOST, confirmedBy: 'dummy' })
     writeFileSync(join(dir, '2026-12-01-dummy.md'), md.replace('draft: false', 'draft: false\narchived: true'))
     assert.match(check({ payload: p, binding: b }).reason, /not_publishable/)
     assert.ok(data)
     const state = newState(); reviewed(state, p)
-    const r = verify(state, p, { publicationCheck: check, binding: b })
+    const r = verify(state, p, { publicationCheck: (a) => check({ ...a }), binding: b })
     assert.ok(r.blockers.some((x) => x.code === 'SOURCE_ARTICLE_NOT_PUBLISHED' && x.critical))
     assert.ok(codes(verify(state, p, { publicationCheck: null })).includes('PUBLICATION_CHECK_MISSING'))
   }
@@ -329,4 +344,39 @@ test('state dir配下(events/names)がrepo内へのリンクなら拒否', () =>
   symlinkSync(join(ROOT, 'tmp', 'sub-target'), join(state, 'events'))
   assert.throws(() => stateSub(state, 'events'), /想定の場所ではありません/)
   assert.throws(() => reserveEvent(state, 'k'), /想定の場所ではありません/)
+})
+
+// ── 3回目レビューの指摘への追加テスト ──
+test('URL抽出: 数字/アンダースコア直後のhttpsも、ftp等も検出し、CTA以外は拒否（退行防止）', () => {
+  const state = newState()
+  for (const bad of ['1https://other.invalid/file', '_https://other.invalid/x_', 'ftp://other.invalid/file', 'xhttps://other.invalid/y']) {
+    const p = monthlyPayload('2027-01', `【1月のお知らせ】詳細 ${bad}`); reviewed(state, p)
+    assert.ok(codes(verify(state, p)).includes('URL_INVALID'), bad)
+  }
+})
+
+test('送信準備に使った送信先と最新の固定設定が違えばDESTINATION_CHANGED（重大）', () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  const changed = { ...SAFETY, destination_fingerprints: { 'loc-dummy-1': 'fp-of-B' } }
+  assert.ok(verify(state, p, { safety: changed, destinationUsed: 'fp-dummy-1' }).blockers.some((b) => b.code === 'DESTINATION_CHANGED' && b.critical))
+  assert.equal(verify(state, p, { destinationUsed: 'fp-dummy-1' }).ok, true)
+})
+
+test('dry-run相当の検証でも、使用済みイベントは重複として検出する', () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  assert.equal(verify(state, p).ok, true)
+  reserveEvent(state, p.source_event_key)
+  assert.ok(codes(verify(state, p)).includes('DUPLICATE_EVENT'))
+})
+
+test('names配下の個別ファイルがリンクなら、読み出し・期限切れ処理・保存のいずれもリンク先に触れない', () => {
+  const state = newState(); const target = join(ROOT, 'tmp', 'link-victim.json'); mkdirSync(join(ROOT, 'tmp'), { recursive: true })
+  const victim = JSON.stringify({ post_name: 'victim', retain_until: '2000-01-01T00:00:00.000Z' }); writeFileSync(target, victim)
+  const names = stateSub(state, 'names')
+  symlinkSync(target, join(names, `${createHash('sha256').update('kx').digest('hex')}.json`))
+  assert.equal(redactExpiredPostNames(state, Date.now()), 0)
+  assert.equal(getPostName(state, 'kx'), null)
+  redactPostName(state, 'kx')
+  assert.throws(() => putPostName(state, 'kx', 'n'), /通常ファイル|EEXIST/)
+  assert.equal(readFileSync(target, 'utf8'), victim, 'リンク先(repo内)は変更されない')
 })

@@ -1,7 +1,7 @@
 // event-store.mjs — 元イベント一意キー・排他・原子的な状態更新・応答不明時の照合待ち。
 // 状態更新は連番ファイルの O_EXCL 作成によるCAS（ロック不要・削除なし）。
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateSub } from './state-dir.mjs'
 
@@ -111,16 +111,20 @@ export function markInterruptedSends(stateDir, { olderThanMs = 0, now = Date.now
 
 // 投稿リソース名は読み戻しに必要な最小限だけ、イベント履歴とは別ファイルに保持期限つきで置く。
 // 履歴(連番ファイル)には含めない。終端状態・期限後は null で上書き（削除ではなく無効化）。
+// 通常ファイル(リンクでない)だけを読み書き対象にする（個別ファイルのsymlink経由でrepo内等へ書き込めない）
+const isRegular = (f) => { try { const st = lstatSync(f); return st.isFile() && !st.isSymbolicLink() } catch { return false } }
 const nameFile = (stateDir, key) => join(stateSub(stateDir, 'names'), `${createHash('sha256').update(key).digest('hex')}.json`)
 export const POST_NAME_RETENTION_MS = 25 * 3600_000
 
 export function putPostName(stateDir, key, postName, now = Date.now()) {
-  writeFileSync(nameFile(stateDir, key), `${JSON.stringify({ post_name: postName, retain_until: new Date(now + POST_NAME_RETENTION_MS).toISOString() })}\n`, { flag: 'wx', mode: 0o600 })
+  const nf = nameFile(stateDir, key)
+  if (existsSync(nf) && !isRegular(nf)) throw new Error('投稿名の保存先が通常ファイルではありません')
+  writeFileSync(nf, `${JSON.stringify({ post_name: postName, retain_until: new Date(now + POST_NAME_RETENTION_MS).toISOString() })}\n`, { flag: 'wx', mode: 0o600 })
 }
 
 export function getPostName(stateDir, key, now = Date.now()) {
   const f = nameFile(stateDir, key)
-  if (!existsSync(f)) return null
+  if (!existsSync(f) || !isRegular(f)) return null
   try {
     const r = JSON.parse(readFileSync(f, 'utf8'))
     if (!r.post_name) return null
@@ -131,7 +135,7 @@ export function getPostName(stateDir, key, now = Date.now()) {
 
 export function redactPostName(stateDir, key) {
   const f = nameFile(stateDir, key)
-  if (existsSync(f)) writeFileSync(f, `${JSON.stringify({ post_name: null, redacted_at: new Date().toISOString() })}\n`, { mode: 0o600 })
+  if (existsSync(f) && isRegular(f)) writeFileSync(f, `${JSON.stringify({ post_name: null, redacted_at: new Date().toISOString() })}\n`, { mode: 0o600 })
 }
 
 // 保持期限を過ぎた名前を無効化する（読み戻し打ち切り後の保存制限）
@@ -139,6 +143,7 @@ export function redactExpiredPostNames(stateDir, now = Date.now()) {
   const dir = stateSub(stateDir, 'names')
   let n = 0
   for (const f of readdirSync(dir)) {
+    if (!isRegular(join(dir, f))) continue // リンク・非通常ファイルは触らない
     try {
       const r = JSON.parse(readFileSync(join(dir, f), 'utf8'))
       if (r.post_name && Date.parse(r.retain_until) < now) { writeFileSync(join(dir, f), `${JSON.stringify({ post_name: null, redacted_at: new Date(now).toISOString() })}\n`, { mode: 0o600 }); n += 1 }
