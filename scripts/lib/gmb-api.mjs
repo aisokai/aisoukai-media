@@ -218,7 +218,7 @@ export async function createLocalPost({ draftText, ctaUrl = null, fetchImpl = fe
 // 読み戻し（個別投稿の取得）。公開状態の確認専用の読み取り。
 export async function getLocalPost({ postName, fetchImpl = fetch }) {
   const json = await apiCall(`${V4_API}/${postName}`, { fetchImpl })
-  return { name: json.name ?? null, state: json.state ?? null }
+  return { name: json.name ?? null, state: json.state ?? null, summary: json.summary ?? null, cta_url: json.callToAction?.url ?? null }
 }
 
 export async function deleteLocalPost({ postName, fetchImpl = fetch }) {

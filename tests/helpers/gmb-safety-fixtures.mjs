@@ -70,7 +70,7 @@ export function writePost(dir, name, fm = {}, body = '本文です。\n') {
 
 // applyJob 用: ROOT/tmp 配下の下書きfixtureと、binding付きの承認済みjob
 let seq = 0
-export function makeJob(payload, { type = 'gmb_blog_summary', approvedBy = 'auto:media-executor', status = 'approved', bind = true } = {}) {
+export function makeJob(payload, { type = 'gmb_blog_summary', approvedBy = 'auto:media-executor', status = 'approved', bind = true, extra = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'gmb-queue-'))
   const rel = `tmp/test-fixtures/gmb-drafts/t${Date.now()}-${seq += 1}.json`
   mkdirSync(join(ROOT, 'tmp/test-fixtures/gmb-drafts'), { recursive: true })
@@ -79,7 +79,7 @@ export function makeJob(payload, { type = 'gmb_blog_summary', approvedBy = 'auto
   }))
   writeDraft(payload)
   let job = createJob({ type, source: 'blog', sourceText: 'dummy', targetChannels: ['gmb'], riskLevel: 'low', config: real })
-  job = { ...job, output_paths: [rel], ...(bind ? bindingOf(payload) : {}) }
+  job = { ...job, output_paths: [rel], ...(bind ? bindingOf(payload) : {}), ...extra }
   job = transitionJob(job, 'draft_generated')
   job = transitionJob(job, 'review_pending')
   if (status === 'approved') job = transitionJob(job, 'approved', { approved_by: approvedBy, approved_at: job.updated_at })
@@ -91,15 +91,17 @@ export function makeJob(payload, { type = 'gmb_blog_summary', approvedBy = 'auto
 // 偽クライアント: 実クライアントと同じ契約（拠点参照の一致確認・認証後のbeforeSend呼び出し）を守る
 export function fakeClient({ create, get, configuredLocationRef = 'loc-dummy-1', configuredFingerprint = 'fp-dummy-1', authDelay = null } = {}) {
   const calls = { create: 0, get: 0 }
+  let last = { draftText: null, ctaUrl: null }
   return {
     calls,
-    async createPost({ locationRef, destinationFingerprint, beforeSend }) {
+    async createPost({ locationRef, destinationFingerprint, beforeSend, draftText = null, ctaUrl = null }) {
+      last = { draftText, ctaUrl }
       if (locationRef !== configuredLocationRef || destinationFingerprint !== configuredFingerprint) { const e = new Error('location mismatch'); e.notSent = true; e.stopCode = 'LOCATION_MISMATCH'; throw e }
       if (authDelay) await authDelay()
       if (beforeSend) await beforeSend()
       calls.create += 1
       return create ? create(calls.create) : { post_name: `accounts/a/locations/l/localPosts/p${calls.create}`, state: 'PROCESSING' }
     },
-    async getPost(a) { calls.get += 1; return get ? get(a) : { name: a.postName, state: 'LIVE' } },
+    async getPost(a) { calls.get += 1; return get ? get(a) : { name: a.postName, state: 'LIVE', summary: last.draftText, cta_url: last.ctaUrl } },
   }
 }

@@ -3,6 +3,7 @@
 import { SendBlockedError, verifySendConditions } from './guard.mjs'
 import { eventRef, putPostName, reserveEvent, updateEvent } from './event-store.mjs'
 import { triggerGmbStop } from './stop.mjs'
+import { contentSha } from './readback.mjs'
 import { payloadHash } from './evidence.mjs'
 
 export class SendOutcomeError extends Error {
@@ -89,6 +90,7 @@ export async function sendGmbPost({
     putPostName(stateDir, key, result.post_name) // 読み戻し用の最小限・期限つき・履歴とは別ファイル
     const accepted = updateEvent(stateDir, key, 'sending', 'accepted_readback_pending', {
       accepted_at: new Date().toISOString(), readback_attempt: 0,
+      expected_summary_sha: contentSha(payload.draft_text), expected_cta_sha: contentSha(payload.cta_url ?? ''), // 公開後の読み戻しで本文・リンクを照合する指紋（実値は保存しない）
     })
     if (!accepted.ok) throw new Error('state_update_conflict')
   } catch (err) {

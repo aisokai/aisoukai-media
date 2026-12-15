@@ -2,7 +2,8 @@
 // 条件が1つでも欠けたら blockers に積んで送信しない。
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, containsSecrets, detectMedicalAdWarnings } from '../media-queue.mjs'
+import { ROOT, containsSecrets, detectMedicalAdWarnings, getTodayJst } from '../media-queue.mjs'
+import { loadApprovedPosts, resolveApprovedPost } from './approved-posts.mjs'
 import { GMB_POST_KINDS, detectEscalationContent } from './kinds.mjs'
 import { checkBodyUrls, validateGmbUrl } from './url.mjs'
 import { dotted, findValidEvidence, payloadHash } from './evidence.mjs'
@@ -43,7 +44,7 @@ export function expectedEventKey(payload) {
 }
 
 // binding: 生成時にjobへ固定した { payload_hash, source_event_key, location_ref }（承認後の差し替え検知）
-export function verifySendConditions({ payload, config, safety, stateDir, auto = false, approvedBy = null, binding = null, publicationCheck = null, destinationUsed = null }) {
+export function verifySendConditions({ payload, config, safety, stateDir, auto = false, approvedBy = null, binding = null, publicationCheck = null, destinationUsed = null, today = null, approvedPosts }) {
   const blockers = []
   const block = (code, detail = null, critical = false) => blockers.push({ code, detail, critical })
 
@@ -114,6 +115,19 @@ export function verifySendConditions({ payload, config, safety, stateDir, auto =
   if (!binding?.payload_hash) block('JOB_BINDING_MISSING', null, true)
   else if (binding.payload_hash !== dotted(payloadHash(payload)) || binding.source_event_key !== payload.source_event_key || binding.location_ref !== payload.location_ref) {
     block('JOB_PAYLOAD_CHANGED_AFTER_APPROVAL', null, true)
+  }
+  // 承認済み固定文面の拘束（初回専用）: require_approved_post が true の間は、承認済み固定文面と完全一致するものだけが送信できる。
+  // 承認ID・期限・対象月・文面・リンクを送信直前に再確認する（生成後に期限が切れた下書き・別文面は送信しない）。
+  if (safety.require_approved_post === true) {
+    if (!binding?.approved_post_id) block('APPROVED_POST_REQUIRED', null, true)
+    else {
+      try {
+        const month = String(payload.source_event_key ?? '').match(/\|monthly_notice\|(\d{4}-(?:0[1-9]|1[0-2]))$/)?.[1] ?? null
+        const entry = resolveApprovedPost({ id: binding.approved_post_id, postKind: payload.post_kind, month, today: today ?? getTodayJst(), ...(approvedPosts !== undefined ? { approvedPosts } : {}) })
+        if (payload.draft_text !== entry.text) block('APPROVED_POST_TEXT_MISMATCH', null, true)
+        if (payload.cta_url !== `https://${String(safety.canonical_host ?? '').toLowerCase()}/blog/${entry.cta_slug}`) block('APPROVED_POST_LINK_MISMATCH', null, true)
+      } catch (err) { block('APPROVED_POST_INVALID', String(err.message).slice(0, 80), true) }
+    }
   }
   if ((payload.language ?? 'ja') !== (safety.language ?? 'ja')) block('LANGUAGE_MISMATCH')
 

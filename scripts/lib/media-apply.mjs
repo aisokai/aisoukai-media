@@ -133,7 +133,7 @@ export function buildApplyPayload(job) {
 export function jobBinding(job) {
   return {
     payload_hash: job.payload_hash ?? null, source_event_key: job.source_event_key ?? null, location_ref: job.location_ref ?? null,
-    source_content_version: job.source_content_version ?? null,
+    source_content_version: job.source_content_version ?? null, approved_post_id: job.approved_post_id ?? null,
   }
 }
 
