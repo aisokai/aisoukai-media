@@ -50,7 +50,7 @@ export function buildArticleUrl({ slug, canonicalHost, approvedHosts }) {
 
 export function extractUrls(text) {
   if (typeof text !== 'string') return []
-  return text.match(/https?:\/\/[^\s)）」』]+/g) ?? []
+  return text.match(/https?:\/\/[^\s)）」』]+/gi) ?? []
 }
 
 // 本文中のURLはCTA URLと完全一致するものだけ許可する（同一の確定URLから生成）

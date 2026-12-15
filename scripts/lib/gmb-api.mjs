@@ -83,7 +83,7 @@ export async function getAccessToken({ fetchImpl = fetch } = {}) {
 //   definitive : 4xx明確拒否（作成されていないと判断できる）。5xx・タイムアウト・通信断は「応答不明」
 const DEFINITIVE_STATUSES = [400, 401, 403, 404, 422]
 
-async function apiCall(url, { method = 'GET', body = null, fetchImpl = fetch } = {}) {
+async function apiCall(url, { method = 'GET', body = null, fetchImpl = fetch, beforeRequest = null } = {}) {
   let token
   try {
     token = await getAccessToken({ fetchImpl })
@@ -91,6 +91,8 @@ async function apiCall(url, { method = 'GET', body = null, fetchImpl = fetch } =
     err.notSent = true
     throw err
   }
+  // 認証準備の後・実際のリクエスト直前の再検証（停止・フラグ・証拠・payload）。失敗なら未送信で止める
+  if (beforeRequest) await beforeRequest()
   const res = await fetchImpl(url, {
     method,
     headers: {
@@ -185,11 +187,18 @@ export function buildLocalPostPayload({ draftText, ctaUrl = null }) {
   }
 }
 
-export async function createLocalPost({ draftText, ctaUrl = null, fetchImpl = fetch, locationConfig = null }) {
+export async function createLocalPost({ draftText, ctaUrl = null, fetchImpl = fetch, locationConfig = null, locationRef = null, beforeSend = null }) {
   const cfg = locationConfig ?? loadLocationConfig()
+  // レビューで承認された拠点の内部参照と、実際の送信先設定(location_ref)が一致しなければ未送信で停止
+  if (!locationRef || cfg.location_ref !== locationRef) {
+    const e = new Error('承認済みの拠点参照と送信先設定が一致しません。送信しません')
+    e.notSent = true
+    e.stopCode = 'LOCATION_MISMATCH'
+    throw e
+  }
   const parent = `accounts/${cfg.account_id}/locations/${cfg.location_id}`
   const json = await apiCall(`${V4_API}/${parent}/localPosts`, {
-    method: 'POST', body: buildLocalPostPayload({ draftText, ctaUrl }), fetchImpl,
+    method: 'POST', body: buildLocalPostPayload({ draftText, ctaUrl }), fetchImpl, beforeRequest: beforeSend,
   })
   return { post_name: json.name ?? null, state: json.state ?? null }
 }

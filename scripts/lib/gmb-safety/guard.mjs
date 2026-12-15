@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { ROOT, containsSecrets, detectMedicalAdWarnings } from '../media-queue.mjs'
 import { GMB_POST_KINDS, detectEscalationContent } from './kinds.mjs'
 import { checkBodyUrls, validateGmbUrl } from './url.mjs'
-import { findValidEvidence, payloadHash } from './evidence.mjs'
+import { dotted, findValidEvidence, payloadHash } from './evidence.mjs'
 import { isGmbStopped } from './stop.mjs'
 
 export const SAFETY_CONFIG_PATH = join(ROOT, 'config', 'gmb-safety.json')
@@ -25,7 +25,24 @@ export class SendBlockedError extends Error {
 }
 
 // payload: { post_kind, location_ref, language, draft_text, cta_url, source_event_key }
-export function verifySendConditions({ payload, config, safety, stateDir, auto = false, approvedBy = null }) {
+// 元イベントキーを payload から再構築して照合する（任意のキーによる送信権の複製を防ぐ）
+export function expectedEventKey(payload) {
+  const loc = payload?.location_ref
+  if (!loc) return null
+  if (payload.post_kind === 'blog_summary') {
+    let slug = null
+    try { slug = new URL(payload.cta_url).pathname.match(/^\/blog\/([a-z0-9][a-z0-9-]*)$/)?.[1] ?? null } catch { slug = null }
+    return slug ? `gmb|${loc}|blog|${slug}|first-publish` : null
+  }
+  if (payload.post_kind === 'monthly_notice') {
+    const m = String(payload.source_event_key ?? '').match(/\|monthly_notice\|(\d{4}-(?:0[1-9]|1[0-2]))$/)
+    return m ? `gmb|${loc}|monthly_notice|${m[1]}` : null
+  }
+  return payload.source_event_key && String(payload.source_event_key).startsWith(`gmb|${loc}|${payload.post_kind}|`) ? payload.source_event_key : null
+}
+
+// binding: 生成時にjobへ固定した { payload_hash, source_event_key, location_ref }（承認後の差し替え検知）
+export function verifySendConditions({ payload, config, safety, stateDir, auto = false, approvedBy = null, binding = null }) {
   const blockers = []
   const block = (code, detail = null, critical = false) => blockers.push({ code, detail, critical })
 
@@ -43,6 +60,7 @@ export function verifySendConditions({ payload, config, safety, stateDir, auto =
 
   // 自動送信の対象種別と種別別フラグ（既存の包括フラグでは解禁されない）
   if (auto) {
+    if (config?.flags?.launchd_apply_jobs !== true) block('AUTO_APPLY_FLAG_OFF', 'launchd_apply_jobs')
     if (!kind.autoEligible) block('KIND_NOT_AUTO_ELIGIBLE', payload.post_kind)
     else if (config?.flags?.[kind.flag] !== true) block('KIND_FLAG_OFF', kind.flag)
   }
@@ -73,12 +91,18 @@ export function verifySendConditions({ payload, config, safety, stateDir, auto =
     }
   }
   if (!payload.source_event_key) block('EVENT_KEY_MISSING')
+  else if (expectedEventKey(payload) !== payload.source_event_key) block('EVENT_KEY_MISMATCH', null, true)
+  // 承認時にjobへ固定した内容と、送信直前のpayloadの一致（承認後の本文・CTA・拠点・イベント差し替え）
+  if (!binding?.payload_hash) block('JOB_BINDING_MISSING', null, true)
+  else if (binding.payload_hash !== dotted(payloadHash(payload)) || binding.source_event_key !== payload.source_event_key || binding.location_ref !== payload.location_ref) {
+    block('JOB_PAYLOAD_CHANGED_AFTER_APPROVAL', null, true)
+  }
   if ((payload.language ?? 'ja') !== (safety.language ?? 'ja')) block('LANGUAGE_MISMATCH')
 
   // 独立レビュー証拠 + 最終payload hash
   if (stateDir && payload.source_event_key) {
     const hash = payloadHash(payload)
-    const ev = findValidEvidence(stateDir, { sourceEventKey: payload.source_event_key, hash, policyVersion: safety.policy_version })
+    const ev = findValidEvidence(stateDir, { sourceEventKey: payload.source_event_key, hash, policyVersion: safety.policy_version, postKind: payload.post_kind, locationRef: payload.location_ref, safety })
     if (!ev.ok) block(ev.code, ev.reason, ev.code === 'EVIDENCE_ANOMALY')
     else {
       // 自己承認禁止: 承認者が生成者と同一でない

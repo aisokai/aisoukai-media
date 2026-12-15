@@ -16,7 +16,6 @@
 
 import { pathToFileURL } from 'node:url'
 import { applyJob, createDeleteRequest } from './lib/media-apply.mjs'
-import { notifyTelegramIfConfigured } from './lib/telegram-notify.mjs'
 
 function getArg(name) {
   const idx = process.argv.indexOf(`--${name}`)
@@ -71,6 +70,8 @@ async function main() {
     } else if (result.payload.kind === 'post') {
       console.log(`  投稿文: ${result.payload.draftText.slice(0, 200)}`)
       if (result.payload.ctaUrl) console.log(`  リンク: ${result.payload.ctaUrl}`)
+      const blockers = result.sendCheck?.blockers ?? []
+      console.log(blockers.length ? `  ⛔ 送信前検証: ブロック (${blockers.map((b) => b.code).join(', ')})` : '  ✅ 送信前検証: 全条件OK')
     } else {
       console.log(`  ⚠ 破壊的操作: ${result.payload.kind} → ${result.payload.reviewId ?? result.payload.postName}`)
       console.log(`  実行には --apply --by 氏名 の両方が必要です`)
@@ -79,12 +80,13 @@ async function main() {
     return
   }
 
+  if (result.payload.kind === 'post') {
+    // 作成受付 ≠ 公開確認。投稿リソース名は表示・通知しない（外部通知は第1段階では行わない）
+    console.log(`📨 作成を受け付けました: ${id} → scheduled（公開確認は読み戻し待ち: node scripts/gmb-readback.mjs）`)
+    return
+  }
   console.log(`✅ 実行しました: ${id} → executed`)
   console.log(`   external_result: ${JSON.stringify(result.externalResult)}`)
-  const labels = { reply: 'GMB返信', post: 'GMB投稿', delete_reply: 'GMB返信削除', delete_post: 'GMB投稿削除' }
-  await notifyTelegramIfConfigured(
-    `✅ ${labels[result.payload.kind] ?? result.payload.kind} を実行しました\njob: ${id}\nID: ${JSON.stringify(result.externalResult)}`,
-  )
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

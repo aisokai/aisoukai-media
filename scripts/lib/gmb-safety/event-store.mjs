@@ -1,7 +1,7 @@
 // event-store.mjs — 元イベント一意キー・排他・原子的な状態更新・応答不明時の照合待ち。
 // 状態更新は連番ファイルの O_EXCL 作成によるCAS（ロック不要・削除なし）。
 import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateSub } from './state-dir.mjs'
 
@@ -19,10 +19,10 @@ const TRANSITIONS = Object.freeze({
 })
 
 // 本文由来でないイベントキー。文章変更で新しい投稿権は発生しない。
-export function buildEventKey({ kind, locationRef, slug, publishEventId, month, eventRef }) {
+export function buildEventKey({ kind, locationRef, slug, month, eventRef }) {
   const need = (v, n) => { if (typeof v !== 'string' || v === '') throw new Error(`イベントキーに ${n} が必要です`) }
   need(locationRef, 'locationRef')
-  if (kind === 'blog_summary') { need(slug, 'slug'); need(publishEventId, 'publishEventId'); return `gmb|${locationRef}|blog|${slug}|${publishEventId}` }
+  if (kind === 'blog_summary') { need(slug, 'slug'); return `gmb|${locationRef}|blog|${slug}|first-publish` } // 記事ごとに初回公開イベントは1つだけ
   if (kind === 'monthly_notice') {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '')) throw new Error('monthly_notice には YYYY-MM の対象年月が必要です')
     return `gmb|${locationRef}|monthly_notice|${month}`
@@ -34,6 +34,7 @@ export function buildEventKey({ kind, locationRef, slug, publishEventId, month, 
 // 1イベント = 連番ファイル <hash>.<seq>.json（追記のみ・削除なし）。
 // 新しい連番ファイルは O_EXCL(wx) で作るため、同じ連番を作れる実行主体は1つだけ（原子的なCAS）。
 const hashOf = (key) => createHash('sha256').update(key).digest('hex')
+export const eventRef = (key) => hashOf(key).match(/.{1,16}/g).join('.') // jobへ保存する不透明な参照（投稿リソース名は保存しない）
 const seqFile = (dir, h, n) => join(dir, `${h}.${String(n).padStart(4, '0')}.json`)
 const nowIso = () => new Date().toISOString()
 
@@ -106,4 +107,41 @@ export function markInterruptedSends(stateDir, { olderThanMs = 0, now = Date.now
     }
   }
   return hit
+}
+
+// 投稿リソース名は読み戻しに必要な最小限だけ、イベント履歴とは別ファイルに保持期限つきで置く。
+// 履歴(連番ファイル)には含めない。終端状態・期限後は null で上書き（削除ではなく無効化）。
+const nameFile = (stateDir, key) => join(stateSub(stateDir, 'names'), `${createHash('sha256').update(key).digest('hex')}.json`)
+export const POST_NAME_RETENTION_MS = 25 * 3600_000
+
+export function putPostName(stateDir, key, postName, now = Date.now()) {
+  writeFileSync(nameFile(stateDir, key), `${JSON.stringify({ post_name: postName, retain_until: new Date(now + POST_NAME_RETENTION_MS).toISOString() })}\n`, { flag: 'wx', mode: 0o600 })
+}
+
+export function getPostName(stateDir, key, now = Date.now()) {
+  const f = nameFile(stateDir, key)
+  if (!existsSync(f)) return null
+  try {
+    const r = JSON.parse(readFileSync(f, 'utf8'))
+    if (!r.post_name || Date.parse(r.retain_until) < now) return null
+    return r.post_name
+  } catch { return null }
+}
+
+export function redactPostName(stateDir, key) {
+  const f = nameFile(stateDir, key)
+  if (existsSync(f)) writeFileSync(f, `${JSON.stringify({ post_name: null, redacted_at: new Date().toISOString() })}\n`, { mode: 0o600 })
+}
+
+// 保持期限を過ぎた名前を無効化する（読み戻し打ち切り後の保存制限）
+export function redactExpiredPostNames(stateDir, now = Date.now()) {
+  const dir = stateSub(stateDir, 'names')
+  let n = 0
+  for (const f of readdirSync(dir)) {
+    try {
+      const r = JSON.parse(readFileSync(join(dir, f), 'utf8'))
+      if (r.post_name && Date.parse(r.retain_until) < now) { writeFileSync(join(dir, f), `${JSON.stringify({ post_name: null, redacted_at: new Date(now).toISOString() })}\n`, { mode: 0o600 }); n += 1 }
+    } catch { /* 破損は無視（再利用されない） */ }
+  }
+  return n
 }

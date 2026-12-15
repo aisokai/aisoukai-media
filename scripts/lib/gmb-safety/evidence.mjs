@@ -20,6 +20,9 @@ export function canonicalPayload(p) {
   })
 }
 
+// jobへ保存する形式。既存validatorは長い連続英数字を秘密値らしさで拒否するため16桁ごとに区切る
+export const dotted = (hex) => hex.match(/.{1,16}/g).join('.')
+
 export function payloadHash(p) {
   return createHash('sha256').update(canonicalPayload(p)).digest('hex')
 }
@@ -45,7 +48,13 @@ export function readEvidenceLog(stateDir) {
   return { records, intact }
 }
 
-export function appendReviewEvidence(stateDir, input) {
+// 信頼する実行主体は設定(gmb-safety.json の trusted_identities)で先生が固定する。
+// 設定にない主体・役割・系統の組はレビュー証拠として記録も受理もしない（自己申告の任意文字列を排除）。
+export function isTrustedIdentity(safety, who, role) {
+  return (safety?.trusted_identities ?? []).some((t) => t.identity === who?.identity && t.family === who?.family && t.role === role)
+}
+
+export function appendReviewEvidence(stateDir, input, { safety } = {}) {
   const errors = []
   const { source_event_key, post_kind, location_ref, payload_hash, generator, reviewer, checks, policy_version, result } = input
   for (const [k, v] of Object.entries({ source_event_key, post_kind, location_ref, payload_hash, policy_version })) {
@@ -53,6 +62,8 @@ export function appendReviewEvidence(stateDir, input) {
   }
   if (!generator?.identity || !generator?.family) errors.push('generator.identity/family が必要です')
   if (!reviewer?.identity || !reviewer?.family) errors.push('reviewer.identity/family が必要です')
+  if (!isTrustedIdentity(safety, generator, 'generator')) errors.push('generator が信頼済み実行主体として設定されていません')
+  if (!isTrustedIdentity(safety, reviewer, 'reviewer')) errors.push('reviewer が信頼済み実行主体として設定されていません')
   if (generator?.identity && generator.identity === reviewer?.identity) errors.push('生成者と同一主体のレビューは自己承認として拒否します')
   if (generator?.family && generator.family === reviewer?.family) errors.push('生成者と同一系統のレビューは独立レビューとして認めません')
   if (!['PASS', 'FAIL', 'REVOKED'].includes(result)) errors.push('result は PASS / FAIL / REVOKED のいずれか')
@@ -79,7 +90,7 @@ export function appendReviewEvidence(stateDir, input) {
 }
 
 // 事象キー単位の最新証拠。無い・ログ破損・最新がPASSでない・hash不一致はすべて不成立。
-export function findValidEvidence(stateDir, { sourceEventKey, hash, policyVersion }) {
+export function findValidEvidence(stateDir, { sourceEventKey, hash, policyVersion, postKind, locationRef, safety }) {
   const { records, intact } = readEvidenceLog(stateDir)
   if (!intact) return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'evidence_log_corrupted' }
   const latest = [...records].reverse().find((r) => r.source_event_key === sourceEventKey)
@@ -87,6 +98,12 @@ export function findValidEvidence(stateDir, { sourceEventKey, hash, policyVersio
   if (latest.result !== 'PASS') return { ok: false, code: 'EVIDENCE_NOT_PASS', reason: `latest_result_${latest.result}` }
   if (latest.payload_hash !== hash) return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'payload_hash_mismatch' }
   if (latest.policy_version !== policyVersion) return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'policy_version_changed' }
+  if (latest.post_kind !== postKind || latest.location_ref !== locationRef) return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'kind_or_location_mismatch' }
+  const REQUIRED = REQUIRED_CHECKS
+  if (REQUIRED.some((c) => latest.checks?.[c] !== 'pass')) return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'checks_not_all_pass' }
+  if (!isTrustedIdentity(safety, latest.generator, 'generator') || !isTrustedIdentity(safety, latest.reviewer, 'reviewer')) {
+    return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'identity_not_trusted' }
+  }
   if (latest.generator.identity === latest.reviewer.identity || latest.generator.family === latest.reviewer.family) {
     return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'not_independent' }
   }

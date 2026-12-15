@@ -20,6 +20,7 @@ import { resolvePostKind } from './gmb-safety/kinds.mjs'
 import { SendBlockedError, loadSafetyConfig, verifySendConditions } from './gmb-safety/guard.mjs'
 import { SendOutcomeError, sendGmbPost } from './gmb-safety/send.mjs'
 import { resolveStateDir } from './gmb-safety/state-dir.mjs'
+import { eventRef } from './gmb-safety/event-store.mjs'
 
 export const GMB_APPLYABLE_TYPES = Object.freeze([
   'review_reply', 'gmb_update', 'gmb_blog_summary', 'gmb_monthly_notice', 'gmb_emergency_notice', 'gmb_campaign',
@@ -37,9 +38,9 @@ export function defaultGmbClient() {
       const { putReviewReply } = await import('./gmb-api.mjs')
       return putReviewReply({ reviewId, comment })
     },
-    async createPost({ draftText, ctaUrl }) {
+    async createPost({ draftText, ctaUrl, locationRef, beforeSend }) {
       const { createLocalPost } = await import('./gmb-api.mjs')
-      return createLocalPost({ draftText, ctaUrl })
+      return createLocalPost({ draftText, ctaUrl, locationRef, beforeSend })
     },
     async getPost({ postName }) {
       const { getLocalPost } = await import('./gmb-api.mjs')
@@ -127,6 +128,10 @@ export function buildApplyPayload(job) {
 }
 
 // 投稿payloadを送信前検証用の形に揃える
+export function jobBinding(job) {
+  return { payload_hash: job.payload_hash ?? null, source_event_key: job.source_event_key ?? null, location_ref: job.location_ref ?? null }
+}
+
 export function toGuardPayload(payload) {
   return {
     post_kind: payload.postKind, location_ref: payload.locationRef, language: payload.language ?? 'ja',
@@ -173,7 +178,7 @@ export async function applyJob({
     if (!apply) {
       const sendCheck = verifySendConditions({
         payload: toGuardPayload(payload), config: loader(), safety: safetyCfg, stateDir: resolvedState,
-        auto: autoApproved, approvedBy: job.approved_by,
+        auto: autoApproved, approvedBy: job.approved_by, binding: jobBinding(job),
       })
       return { dryRun: true, job, payload, sendCheck }
     }
@@ -181,10 +186,10 @@ export async function applyJob({
     try {
       const sent = await sendGmbPost({
         payload: toGuardPayload(payload), client: gmbClient, stateDir: resolvedState, safety: safetyCfg,
-        configLoader: loader, approvedBy: job.approved_by, auto: autoApproved,
+        configLoader: loader, approvedBy: job.approved_by, auto: autoApproved, binding: jobBinding(job),
       })
       // 作成受付 = scheduled（公開確認前）。executed への遷移は読み戻しで公開確認後のみ。
-      const accepted = transitionJob(job, 'scheduled', { external_result: sent.externalResult })
+      const accepted = transitionJob(job, 'scheduled', { external_result: { ...sent.externalResult } })
       saveJob(accepted, { dir, logPath })
       appendMediaLog({ event: 'apply_accepted_readback_pending', job_id: job.id, type: job.type, kind: 'post' }, logPath)
       return { dryRun: false, job: accepted, payload, externalResult: sent.externalResult }
@@ -244,18 +249,23 @@ export async function applyJob({
   return { dryRun: false, job: executed, payload, externalResult }
 }
 
-// 読み戻しで公開確認できたイベントに対応するjobを executed に進める（scheduled → executed）。
-export function finalizeJobFromReadback({ eventRecord, dir, logPath }) {
-  const jobs = listJobs({ dir, status: 'scheduled' })
-  for (const job of jobs) {
-    if (job.external_result?.post_name && job.external_result.post_name === eventRecord.post_name) {
-      const executed = transitionJob(job, 'executed', {
-        executed_at: getJstTimestamp(),
-        external_result: { ...job.external_result, publication: 'confirmed', confirmed_state: eventRecord.confirmed_state },
-      })
-      saveJob(executed, { dir, logPath })
-      return executed
-    }
+// 読み戻しの終端結果をjobへ反映する（scheduled → executed / failed）。投稿リソース名はjobに保存しない。
+export function settleJobFromReadback({ eventRecord, outcome, dir, logPath }) {
+  const ref = eventRef(eventRecord.event_key)
+  const job = listJobs({ dir, status: 'scheduled' }).find((j) => j.external_result?.event_ref === ref)
+  if (!job) return null
+  if (outcome === 'confirmed') {
+    const executed = transitionJob(job, 'executed', {
+      executed_at: getJstTimestamp(),
+      external_result: { ...job.external_result, publication: 'confirmed', confirmed_state: eventRecord.confirmed_state },
+    })
+    saveJob(executed, { dir, logPath })
+    return executed
   }
-  return null
+  const failed = transitionJob(job, 'failed', {
+    error: { message: `readback_${outcome}`, stop_code: outcome === 'post_rejected' ? 'POST_REJECTED' : 'READBACK_UNCONFIRMED' },
+    external_result: { ...job.external_result, publication: outcome },
+  })
+  saveJob(failed, { dir, logPath })
+  return failed
 }

@@ -1,252 +1,187 @@
-// GMB投稿安全対策のオフラインテスト。ダミーデータ・偽クライアント・一時state dirのみ。
-// 実クライアント(fetch)が呼ばれた場合は失敗にする。
+// GMB投稿安全対策の純粋ロジックテスト（通常テスト・通信なし・ダミーデータのみ）。
+// 実クライアント・通知・認証情報に到達するフロー（applyJob / executor）は tests/gmb-safety.integration.mjs。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { applyJob, finalizeJobFromReadback } from '../scripts/lib/media-apply.mjs'
-import { runExecutor } from '../scripts/media-executor.mjs'
-import { ROOT, createJob, listJobs, loadGateConfig, saveJob, transitionJob } from '../scripts/lib/media-queue.mjs'
 import { buildGmbDraft } from '../scripts/generate-gmb-draft.mjs'
+import { ROOT } from '../scripts/lib/media-queue.mjs'
 import { validateGmbDraft } from '../scripts/lib/gmb-safety/draft-validate.mjs'
-import { appendReviewEvidence, payloadHash } from '../scripts/lib/gmb-safety/evidence.mjs'
-import { buildEventKey, listEvents, markInterruptedSends, readEvent, reserveEvent, updateEvent } from '../scripts/lib/gmb-safety/event-store.mjs'
-import { assertStateDir } from '../scripts/lib/gmb-safety/state-dir.mjs'
+import { appendReviewEvidence, payloadHash, readEvidenceLog } from '../scripts/lib/gmb-safety/evidence.mjs'
+import {
+  buildEventKey, getPostName, listEvents, markInterruptedSends, putPostName, readEvent, redactExpiredPostNames, redactPostName,
+  reserveEvent, updateEvent,
+} from '../scripts/lib/gmb-safety/event-store.mjs'
+import { verifySendConditions } from '../scripts/lib/gmb-safety/guard.mjs'
 import { classifyReadback, runReadbackPass } from '../scripts/lib/gmb-safety/readback.mjs'
+import { assertStateDir } from '../scripts/lib/gmb-safety/state-dir.mjs'
 import { isGmbStopped } from '../scripts/lib/gmb-safety/stop.mjs'
-import { SendBlockedError, verifySendConditions } from '../scripts/lib/gmb-safety/guard.mjs'
 import { validateGmbUrl } from '../scripts/lib/gmb-safety/url.mjs'
+import {
+  GEN, HOST, ON, PASS_CHECKS, REV, SAFETY, bindingOf, cfg, monthlyPayload, newState, payloadFor, reviewed, writePost,
+} from './helpers/gmb-safety-fixtures.mjs'
 
-// ── 通信禁止の強制: fetch が呼ばれたら即失敗 ──
-globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN_IN_TEST') }
-
-const HOST = 'media.clinic-dummy.jp'
-const SAFETY = Object.freeze({
-  policy_version: 'test-policy-v1', language: 'ja', max_chars: 1500,
-  canonical_host: HOST, approved_hosts: [HOST], allowed_location_refs: ['loc-dummy-1'],
+const verify = (state, p, over = {}) => verifySendConditions({
+  payload: p, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true, approvedBy: 'auto:media-executor', binding: bindingOf(p), ...over,
 })
-const real = loadGateConfig()
-const cfg = (flags = {}) => ({ ...real, flags: { ...real.flags, ...flags } })
-const ON = { gmb_post_auto_blog_summary: true, gmb_post_auto_monthly_notice: true }
-const GEN = { identity: 'claude-gen', family: 'claude' }
-const REV = { identity: 'chatgpt-rev', family: 'chatgpt' }
-const PASS_CHECKS = { medical_ad: 'pass', fact: 'pass', personal_info: 'pass', duplicate: 'pass', length: 'pass', url: 'pass' }
+const codes = (r) => r.blockers.map((b) => b.code)
 
-function newState() { return assertStateDir(mkdtempSync(join(tmpdir(), 'gmb-state-'))) }
-
-function fakeClient({ create, get } = {}) {
-  const calls = { create: 0, get: 0 }
-  return {
-    calls,
-    async createPost() { calls.create += 1; return create ? create(calls.create) : { post_name: `accounts/a/locations/l/localPosts/p${calls.create}`, state: 'PROCESSING' } },
-    async getPost(a) { calls.get += 1; return get ? get(a) : { name: a.postName, state: 'LIVE' } },
-  }
-}
-
-function payloadFor(over = {}) {
-  const slug = over.slug ?? '2026-12-01-dummy'
-  const url = `https://${HOST}/blog/${slug}`
-  const base = {
-    post_kind: 'blog_summary', location_ref: 'loc-dummy-1', language: 'ja',
-    draft_text: `【ブログ更新】ダミー記事\n\n歯みがきの基本を紹介します。\n\n続きはこちら: ${url}`,
-    cta_url: url, source_event_key: buildEventKey({ kind: 'blog_summary', locationRef: 'loc-dummy-1', slug, publishEventId: 'pub-1' }),
-  }
-  return { ...base, ...over }
-}
-
-function reviewed(state, payload, over = {}) {
-  return appendReviewEvidence(state, {
-    source_event_key: payload.source_event_key, post_kind: payload.post_kind, location_ref: payload.location_ref,
-    payload_hash: payloadHash(payload), generator: GEN, reviewer: REV, checks: PASS_CHECKS,
-    policy_version: SAFETY.policy_version, result: 'PASS', ...over,
-  })
-}
-
-// applyJob 用に下書きfixtureとjobを用意する（ROOT/tmp 配下・ダミー）
-let seq = 0
-function makeJob(payload, { type = 'gmb_blog_summary', approvedBy = 'auto:media-executor', status = 'approved' } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'gmb-queue-'))
-  const rel = `tmp/test-fixtures/gmb-drafts/t${Date.now()}-${seq += 1}.json`
-  mkdirSync(join(ROOT, 'tmp/test-fixtures/gmb-drafts'), { recursive: true })
-  writeFileSync(join(ROOT, rel), JSON.stringify({ post_kind: payload.post_kind, draft_text: payload.draft_text, cta_url: payload.cta_url, location_ref: payload.location_ref, language: 'ja', source_event_key: payload.source_event_key }))
-  let job = createJob({ type, source: 'blog', sourceText: 'dummy', targetChannels: ['gmb'], riskLevel: 'low', config: real })
-  job = { ...job, output_paths: [rel] }
-  job = transitionJob(job, 'draft_generated')
-  job = transitionJob(job, 'review_pending')
-  if (status === 'approved') job = transitionJob(job, 'approved', { approved_by: approvedBy, approved_at: job.updated_at })
-  saveJob(job, { dir, logPath: join(dir, 'log.jsonl') })
-  return { job, dir, logPath: join(dir, 'log.jsonl') }
-}
-
-async function apply(payload, { state, client, flags = ON, type, approvedBy, loader } = {}) {
-  const { job, dir, logPath } = makeJob(payload, { type, approvedBy })
-  const config = cfg(flags)
-  return { job, dir, logPath, run: () => applyJob({ id: job.id, apply: true, client, dir, logPath, config, stateDir: state, safety: SAFETY, configLoader: loader ?? (() => config) }) }
-}
-
-// ── 1. 投稿種別の完走（生成→レビュー→送信→読み戻し→公開確認） ──
-test('blog_summary: 完走（作成受付はscheduled、読み戻しLIVEでexecuted）', async () => {
-  const state = newState(); const p = payloadFor(); reviewed(state, p)
-  const client = fakeClient()
-  const a = await apply(p, { state, client })
-  const res = await a.run()
-  assert.equal(res.job.status, 'scheduled', '作成受付だけではexecutedにしない')
-  assert.equal(res.externalResult.publication, 'readback_pending')
-  assert.equal(client.calls.create, 1)
-  const out = await runReadbackPass({
-    stateDir: state, client, now: Date.now() + 2 * 60_000,
-    onConfirmed: (rec) => finalizeJobFromReadback({ eventRecord: rec, dir: a.dir, logPath: a.logPath }),
-  })
-  assert.equal(out[0].result, 'confirmed')
-  assert.equal(listJobs({ dir: a.dir })[0].status, 'executed')
-  assert.equal(listJobs({ dir: a.dir })[0].external_result.publication, 'confirmed')
-})
-
-test('monthly_notice: 月頭お知らせも専用経路で完走し、イベントキーは拠点+年月+種別', async () => {
+// ── 投稿種別・対象外 ──
+test('全条件を満たす blog_summary / monthly_notice は検証を通る', () => {
   const state = newState()
-  const key = buildEventKey({ kind: 'monthly_notice', locationRef: 'loc-dummy-1', month: '2027-01' })
-  assert.equal(key, 'gmb|loc-dummy-1|monthly_notice|2027-01')
-  const p = { post_kind: 'monthly_notice', location_ref: 'loc-dummy-1', language: 'ja', draft_text: '【1月のお知らせ】診療カレンダーを更新しました。', cta_url: null, source_event_key: key }
-  reviewed(state, p)
-  const client = fakeClient()
-  const a = await apply(p, { state, client, type: 'gmb_monthly_notice' })
-  assert.equal((await a.run()).job.status, 'scheduled')
-  assert.equal(client.calls.create, 1)
+  for (const p of [payloadFor(), monthlyPayload()]) { reviewed(state, p); assert.equal(verify(state, p).ok, true, p.post_kind) }
 })
 
-// ── 2. 対象外種別 ──
-test('対象外種別（campaign/update/oral_care_tip/emergency/schedule_change）は自動送信0件', () => {
+test('対象外種別（campaign/update/oral_care_tip/emergency/schedule_change/不明）は自動送信前にブロック', () => {
   const state = newState()
   for (const kind of ['campaign', 'update', 'oral_care_tip', 'emergency_notice', 'schedule_change']) {
     const p = payloadFor({ post_kind: kind, source_event_key: `gmb|loc-dummy-1|${kind}|x` })
-    const r = verifySendConditions({ payload: p, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true })
-    assert.ok(r.blockers.some((b) => b.code === 'KIND_NOT_AUTO_ELIGIBLE'), kind)
+    assert.ok(codes(verify(state, p)).includes('KIND_NOT_AUTO_ELIGIBLE'), kind)
   }
-  const unknown = verifySendConditions({ payload: payloadFor({ post_kind: 'delete_post' }), config: cfg(ON), safety: SAFETY, stateDir: state, auto: true })
-  assert.ok(unknown.blockers.some((b) => b.code === 'KIND_UNKNOWN'))
+  assert.ok(codes(verify(state, payloadFor({ post_kind: 'delete_post' }))).includes('KIND_UNKNOWN'))
 })
 
-test('キャンペーン・患者特定・クレーム・個別相談らしき本文は自動送信前にブロック', () => {
+test('キャンペーン・患者特定・クレーム・個別相談らしき本文は送信前ブロック', () => {
   const state = newState()
   for (const text of ['今月のキャンペーンのご案内', 'クレームへのお詫び', '患者様「Aさん」の症例', '個別相談の内容について']) {
-    const p = payloadFor({ draft_text: text, cta_url: null })
-    const r = verifySendConditions({ payload: p, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true })
-    assert.ok(r.blockers.some((b) => b.code === 'ESCALATION_CONTENT'), text)
+    assert.ok(codes(verify(state, payloadFor({ draft_text: text, cta_url: null }))).includes('ESCALATION_CONTENT'), text)
   }
 })
 
-// ── 3. URL ──
-test('URL異常（example/localhost/http/IP/未承認/userinfo/port）は送信0件', async () => {
+// ── URL ──
+test('URL異常（example/localhost/http/IP/未承認/userinfo/port/空）は拒否、未設定は停止', () => {
   const bad = [
-    'https://aisoukai-media.example/blog/x', 'https://example.com/blog/x', 'https://localhost/blog/x', 'http://' + HOST + '/blog/x',
+    'https://aisoukai-media.example/blog/x', 'https://example.com/blog/x', 'https://localhost/blog/x', `http://${HOST}/blog/x`,
     'https://127.0.0.1/blog/x', 'https://other.clinic-dummy.jp/blog/x', `https://u:p@${HOST}/blog/x`, `https://${HOST}:8443/blog/x`,
     'not a url', '', 'https://preview-abc.vercel.app/blog/x',
   ]
   for (const u of bad) assert.equal(validateGmbUrl(u, { approvedHosts: [HOST] }).ok, false, u)
-  assert.equal(validateGmbUrl(`https://${HOST}/blog/x`, { approvedHosts: [] }).ok, false, '未設定は停止')
-  assert.equal(validateGmbUrl('https://aisoukai-media.example/blog/x', { approvedHosts: ['aisoukai-media.example'] }).ok, false, '承認リストに紛れても予約ホストは拒否')
+  assert.equal(validateGmbUrl(`https://${HOST}/blog/x`, { approvedHosts: [] }).ok, false)
+  assert.equal(validateGmbUrl('https://aisoukai-media.example/blog/x', { approvedHosts: ['aisoukai-media.example'] }).ok, false)
+})
+
+test('本文中のURL: 大文字スキーム・未承認ホスト・CTA不一致はすべてブロック', () => {
   const state = newState()
-  const client = fakeClient()
-  for (const u of ['https://aisoukai-media.example/blog/a', 'https://localhost/blog/a']) {
-    const p = payloadFor({ cta_url: u, draft_text: `本文 ${u}` }); reviewed(state, p)
-    const a = await apply(p, { state, client })
-    await assert.rejects(a.run(), SendBlockedError)
+  for (const text of [`詳細 https://${HOST}/blog/other`, `詳細 HTTPS://evil.clinic-dummy.jp/x`, `詳細 Https://${HOST}/blog/2026-12-01-dummy`]) {
+    const p = payloadFor({ draft_text: `${text}\n${payloadFor().cta_url}` })
+    assert.ok(codes(verify(state, p)).includes('URL_INVALID'), text)
   }
-  assert.equal(client.calls.create, 0)
+  for (const u of ['https://aisoukai-media.example/blog/a', 'https://localhost/blog/a']) {
+    assert.ok(codes(verify(state, payloadFor({ cta_url: u, draft_text: `本文 ${u}` }))).includes('URL_INVALID'))
+  }
+  const noUrl = payloadFor({ cta_url: null, draft_text: '本文のみ' })
+  assert.ok(codes(verify(state, noUrl)).includes('URL_INVALID'))
 })
 
-test('本文URLとCTAが食い違えば送信前ブロック。下書き生成時は公開ドメイン未設定で停止', () => {
-  const state = newState()
-  const p = payloadFor({ draft_text: `詳細 https://${HOST}/blog/other` })
-  const r = verifySendConditions({ payload: p, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true })
-  assert.ok(r.blockers.some((b) => b.code === 'URL_INVALID'))
-  assert.throws(() => buildGmbDraft({ postType: 'blog_summary', postFile: 'x', publishEventId: 'p', safety: { approved_hosts: [], canonical_host: null }, postsDir: tmpdir() }), /見つかりません|未設定/)
-})
-
-test('下書き生成: 公開確定していない記事（draft/未承認/未来日）はファイル存在だけでは生成しない', () => {
+// ── 下書き生成（公開確定・イベントキー） ──
+test('下書き生成: 既存の正規公開判定を共用（未承認/draft/archived/rejected/未来日/承認後改変は生成しない）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'posts-'))
-  const w = (name, fm) => writeFileSync(join(dir, `${name}.md`), `---\ntitle: T\nexcerpt: 概要です\n${fm}\n---\n本文\n`)
-  w('unrev', "date: '2026-12-01'\nreviewed: false\nauto_approved: false")
-  w('draftst', "date: '2026-12-01'\nreviewed: true\npublication_status: draft")
-  w('future', "date: '2027-12-01'\nreviewed: true")
-  w('ok', "date: '2026-12-01'\nreviewed: true\npublication_status: published")
-  const gen = (post, extra = {}) => buildGmbDraft({ postType: 'blog_summary', postFile: post, publishEventId: 'pub-1', locationRef: 'loc-dummy-1', safety: SAFETY, postsDir: dir, today: '2026-12-15', ...extra })
-  for (const n of ['unrev', 'draftst', 'future']) assert.throws(() => gen(n), /公開確定していません/, n)
-  assert.throws(() => gen('ok', { publishEventId: null }), /公開確定イベント/)
+  writePost(dir, 'ok')
+  writePost(dir, 'unrev', { reviewed: false })
+  writePost(dir, 'draftst', { draft: true })
+  writePost(dir, 'archived', { archived: true })
+  writePost(dir, 'rejected', { rejection_reason: 'x' })
+  writePost(dir, 'future', { date: '2027-12-01', publish_at: '2027-12-01' })
+  const stale = writePost(dir, 'stale'); writeFileSync(join(dir, 'stale.md'), readFileSync(join(dir, 'stale.md'), 'utf8').replace('本文です。', '承認後に改変した本文です。'))
+  assert.ok(stale)
+  const gen = (post) => buildGmbDraft({ postType: 'blog_summary', postFile: post, locationRef: 'loc-dummy-1', safety: SAFETY, postsDir: dir, today: '2026-12-15' })
+  for (const n of ['unrev', 'draftst', 'archived', 'rejected', 'future', 'stale']) assert.throws(() => gen(n), /公開確定していません/, n)
   const d = gen('ok')
   assert.equal(d.ctaUrl, `https://${HOST}/blog/ok`)
-  assert.match(d.draftText, new RegExp(`${HOST}/blog/ok`))
-  assert.deepEqual(validateGmbDraft({ id: 'a', job_id: 'a', post_type: 'blog_summary', post_kind: 'blog_summary', draft_text: d.draftText, cta_url: d.ctaUrl, gate_policy: 'auto_when_enabled', created_at: 'x', location_ref: 'loc-dummy-1', language: 'ja', source_event_key: d.sourceEventKey, payload_hash: d.payloadHash, external_result: null }, { safety: SAFETY }), [])
+  assert.equal(d.sourceEventKey, 'gmb|loc-dummy-1|blog|ok|first-publish', '記事ごとに初回公開イベントは1つ（任意IDで複製できない）')
+  assert.throws(() => buildGmbDraft({ postType: 'blog_summary', postFile: 'ok', locationRef: 'loc-dummy-1', safety: { approved_hosts: [], canonical_host: null }, postsDir: dir, today: '2026-12-15' }), /未設定/)
+  const draftJson = { id: 'a', job_id: 'a', post_type: 'blog_summary', post_kind: 'blog_summary', draft_text: d.draftText, cta_url: d.ctaUrl, gate_policy: 'auto_when_enabled', created_at: 'x', location_ref: 'loc-dummy-1', language: 'ja', source_event_key: d.sourceEventKey, payload_hash: d.payloadHash, external_result: null }
+  assert.deepEqual(validateGmbDraft(draftJson, { safety: SAFETY }), [])
+  assert.ok(validateGmbDraft({ ...draftJson, draft_text: `${d.draftText}改` }, { safety: SAFETY }).some((e) => /payload_hash/.test(e)))
 })
 
-// ── 4. レビュー証拠 ──
-test('レビュー証拠: 証拠なし・自己承認・同系統・本文/CTA/拠点変更で停止', async () => {
-  const state = newState(); const client = fakeClient()
-  const p = payloadFor()
-  await assert.rejects((await apply(p, { state, client })).run(), (e) => e.blockers.some((b) => b.code === 'EVIDENCE_MISSING'))
-  assert.throws(() => reviewed(state, p, { reviewer: { identity: 'claude-gen', family: 'chatgpt' } }), /自己承認/)
-  assert.throws(() => reviewed(state, p, { reviewer: { identity: 'other', family: 'claude' } }), /同一系統/)
-  assert.throws(() => reviewed(state, p, { checks: { ...PASS_CHECKS, medical_ad: 'fail' } }), /pass ではありません/)
-  reviewed(state, p)
-  for (const mod of [{ draft_text: `${p.draft_text}改変` }, { cta_url: `https://${HOST}/blog/changed` }, { location_ref: 'loc-dummy-1 ' }]) {
-    const r = verifySendConditions({ payload: { ...p, ...mod }, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true })
-    assert.ok(r.blockers.some((b) => ['EVIDENCE_ANOMALY', 'LOCATION_NOT_ALLOWED', 'URL_INVALID'].includes(b.code)), JSON.stringify(mod))
-  }
-  assert.equal(client.calls.create, 0)
-})
-
-test('レビュー証拠: 後からREVOKED・policy_version変更・ログ改ざんで停止', () => {
+test('イベントキー: 任意の別キーでの送信権複製・種別/拠点すり替えは送信前ブロック（重大）', () => {
   const state = newState(); const p = payloadFor(); reviewed(state, p)
-  const ok = () => verifySendConditions({ payload: p, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true })
-  assert.equal(ok().ok, true)
-  assert.ok(verifySendConditions({ payload: p, config: cfg(ON), safety: { ...SAFETY, policy_version: 'v2' }, stateDir: state, auto: true }).blockers.some((b) => b.code === 'EVIDENCE_ANOMALY'))
+  const forged = { ...p, source_event_key: 'gmb|loc-dummy-1|blog|2026-12-01-dummy|pub-2' }
+  reviewed(state, forged)
+  const r = verify(state, forged)
+  assert.ok(r.blockers.some((b) => b.code === 'EVENT_KEY_MISMATCH' && b.critical))
+  const m = monthlyPayload('2027-01'); reviewed(state, m)
+  assert.ok(codes(verify(state, { ...m, source_event_key: 'gmb|loc-dummy-1|monthly_notice|2027-13' })).includes('EVENT_KEY_MISMATCH'))
+  assert.throws(() => buildEventKey({ kind: 'monthly_notice', locationRef: 'x', month: '2027-13' }))
+  assert.equal(buildEventKey({ kind: 'monthly_notice', locationRef: 'loc-dummy-1', month: '2027-01' }), 'gmb|loc-dummy-1|monthly_notice|2027-01')
+})
+
+// ── 承認内容の固定 ──
+test('承認後に下書き（本文・CTA・拠点・イベント）が差し替わると、再レビュー証拠があっても停止', () => {
+  const state = newState(); const a = payloadFor(); reviewed(state, a)
+  const b = payloadFor({ draft_text: `${a.draft_text}\n(差し替え)` }); reviewed(state, b) // Bに対する別のレビュー証拠
+  const r = verify(state, b, { binding: bindingOf(a) }) // jobに固定された承認内容は A
+  assert.ok(r.blockers.some((x) => x.code === 'JOB_PAYLOAD_CHANGED_AFTER_APPROVAL' && x.critical))
+  assert.ok(verify(state, a, { binding: null }).blockers.some((x) => x.code === 'JOB_BINDING_MISSING'))
+  assert.ok(verify(state, a, { binding: { ...bindingOf(a), location_ref: 'loc-other' } }).blockers.some((x) => x.code === 'JOB_PAYLOAD_CHANGED_AFTER_APPROVAL'))
+})
+
+// ── レビュー証拠 ──
+test('レビュー証拠: 信頼済み主体のみ記録可。自己承認・同系統・未設定主体・不合格は記録拒否', () => {
+  const state = newState(); const p = payloadFor()
+  assert.throws(() => reviewed(state, p, { reviewer: { identity: 'claude-gen', family: 'chatgpt' } }), /信頼済み|自己承認/)
+  assert.throws(() => reviewed(state, p, { reviewer: { identity: 'other', family: 'claude' } }), /信頼済み|同一系統/)
+  assert.throws(() => reviewed(state, p, { generator: { identity: 'rogue', family: 'x' } }), /信頼済み/)
+  assert.throws(() => reviewed(state, p, { checks: { ...PASS_CHECKS, medical_ad: 'fail' } }), /pass ではありません/)
+  assert.throws(() => appendReviewEvidence(state, { ...p, payload_hash: payloadHash(p), generator: GEN, reviewer: REV, checks: PASS_CHECKS, policy_version: 'v', result: 'PASS' }, { safety: { trusted_identities: [] } }), /信頼済み/)
+  assert.equal(readEvidenceLog(state).records.length, 0)
+})
+
+test('レビュー証拠: なし/REVOKED/policy変更/ログ改ざん/拠点・種別不一致/信頼設定の取消しで停止', () => {
+  const state = newState(); const p = payloadFor()
+  assert.ok(codes(verify(state, p)).includes('EVIDENCE_MISSING'))
+  reviewed(state, p)
+  assert.equal(verify(state, p).ok, true)
+  assert.ok(codes(verify(state, p, { safety: { ...SAFETY, policy_version: 'v2' } })).includes('EVIDENCE_ANOMALY'))
+  assert.ok(codes(verify(state, p, { safety: { ...SAFETY, trusted_identities: [] } })).includes('EVIDENCE_ANOMALY'), '信頼設定から外れた主体の証拠は無効')
+  for (const mod of [{ draft_text: `${p.draft_text}改変` }, { cta_url: `https://${HOST}/blog/changed` }]) {
+    assert.ok(verify(state, { ...p, ...mod }, { binding: bindingOf({ ...p, ...mod }) }).blockers.some((b) => ['EVIDENCE_ANOMALY', 'URL_INVALID', 'EVENT_KEY_MISMATCH'].includes(b.code)), JSON.stringify(mod))
+  }
   reviewed(state, p, { result: 'REVOKED' })
-  assert.ok(ok().blockers.some((b) => b.code === 'EVIDENCE_NOT_PASS'))
+  assert.ok(codes(verify(state, p)).includes('EVIDENCE_NOT_PASS'))
   const f = join(state, 'review-evidence.jsonl')
   writeFileSync(f, readFileSync(f, 'utf8').replace('chatgpt-rev', 'tampered'))
-  assert.ok(ok().blockers.some((b) => b.code === 'EVIDENCE_ANOMALY'))
+  assert.ok(codes(verify(state, p)).includes('EVIDENCE_ANOMALY'))
 })
 
 test('承認者が生成者と同一なら自己承認として停止', () => {
   const state = newState(); const p = payloadFor(); reviewed(state, p)
-  const r = verifySendConditions({ payload: p, config: cfg(ON), safety: SAFETY, stateDir: state, auto: false, approvedBy: 'human:claude-gen' })
-  assert.ok(r.blockers.some((b) => b.code === 'SELF_APPROVAL'))
+  assert.ok(codes(verify(state, p, { auto: false, approvedBy: 'human:claude-gen' })).includes('SELF_APPROVAL'))
 })
 
-// ── 5. 医療広告・文字数 ──
-test('文字数: 1500字は通り1501字は停止（境界）。医療広告警告は未解消で停止', () => {
+// ── 医療広告・文字数・拠点 ──
+test('文字数: 1500字は通り1501字は停止。医療広告警告は未解消で停止', () => {
   const state = newState()
-  const mk = (n) => { const t = 'あ'.repeat(n); return payloadFor({ draft_text: t, cta_url: null, post_kind: 'monthly_notice', source_event_key: `gmb|loc-dummy-1|monthly_notice|2027-0${n === 1500 ? 1 : 2}` }) }
-  const p1500 = mk(1500); reviewed(state, p1500)
-  assert.equal(verifySendConditions({ payload: p1500, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true }).ok, true)
-  const p1501 = mk(1501); reviewed(state, p1501)
-  assert.ok(verifySendConditions({ payload: p1501, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true }).blockers.some((b) => b.code === 'TEXT_TOO_LONG'))
-  const med = payloadFor({ draft_text: '必ず治る治療です', cta_url: null, post_kind: 'monthly_notice', source_event_key: 'gmb|loc-dummy-1|monthly_notice|2027-03' }); reviewed(state, med)
-  assert.ok(verifySendConditions({ payload: med, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true }).blockers.some((b) => b.code === 'MEDICAL_AD_WARNING_UNRESOLVED'))
+  const mk = (n, month) => ({ ...monthlyPayload(month), draft_text: 'あ'.repeat(n) })
+  const p1500 = mk(1500, '2027-01'); reviewed(state, p1500); assert.equal(verify(state, p1500).ok, true)
+  const p1501 = mk(1501, '2027-02'); reviewed(state, p1501); assert.ok(codes(verify(state, p1501)).includes('TEXT_TOO_LONG'))
+  const med = { ...monthlyPayload('2027-03'), draft_text: '必ず治る治療です' }; reviewed(state, med)
+  assert.ok(codes(verify(state, med)).includes('MEDICAL_AD_WARNING_UNRESOLVED'))
 })
 
 test('対象拠点: 許可リスト空・不一致は送信前ブロック（不一致は重大異常）', () => {
   const state = newState(); const p = payloadFor(); reviewed(state, p)
-  assert.ok(verifySendConditions({ payload: p, config: cfg(ON), safety: { ...SAFETY, allowed_location_refs: [] }, stateDir: state, auto: true }).blockers.some((b) => b.code === 'LOCATION_ALLOWLIST_EMPTY'))
-  const r = verifySendConditions({ payload: { ...p, location_ref: 'loc-other' }, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true })
-  assert.ok(r.blockers.some((b) => b.code === 'LOCATION_NOT_ALLOWED' && b.critical))
+  assert.ok(codes(verify(state, p, { safety: { ...SAFETY, allowed_location_refs: [] } })).includes('LOCATION_ALLOWLIST_EMPTY'))
+  const other = { ...p, location_ref: 'loc-other' }
+  assert.ok(verify(state, other, { binding: bindingOf(other) }).blockers.some((b) => b.code === 'LOCATION_NOT_ALLOWED' && b.critical))
 })
 
-// ── 6. 重複・並行 ──
-test('同一元イベントの送信試行は最大1回（並行・再実行・本文変更でも）', async () => {
+// ── フラグ ──
+test('フラグ: 種別別OFF・包括フラグのみ・launchd_apply_jobs OFF・設定欠落・安全設定欠落で自動送信不可', () => {
   const state = newState(); const p = payloadFor(); reviewed(state, p)
-  const client = fakeClient({ create: async (n) => { await new Promise((r) => setTimeout(r, 20)); return { post_name: `accounts/a/locations/l/localPosts/p${n}`, state: 'PROCESSING' } } })
-  const runs = await Promise.allSettled([1, 2, 3, 4].map(async () => (await apply(p, { state, client })).run()))
-  assert.equal(client.calls.create, 1)
-  assert.equal(runs.filter((r) => r.status === 'fulfilled').length, 1)
-  assert.ok(runs.filter((r) => r.status === 'rejected').every((r) => r.reason.blockers?.some((b) => b.code === 'DUPLICATE_EVENT')))
-  const p2 = payloadFor({ draft_text: `${p.draft_text}\n追記` }); reviewed(state, p2)
-  await assert.rejects((await apply(p2, { state, client })).run(), (e) => e.blockers.some((b) => b.code === 'DUPLICATE_EVENT'))
-  assert.equal(client.calls.create, 1, '文章変更だけで新しい投稿権は発生しない')
+  assert.ok(codes(verify(state, p, { config: cfg({}) })).includes('KIND_FLAG_OFF'))
+  assert.ok(codes(verify(state, p, { config: cfg({ gmb_post_auto_all: true, gmb_post_auto: true }) })).includes('KIND_FLAG_OFF'))
+  assert.ok(codes(verify(state, p, { config: cfg({ ...ON, launchd_apply_jobs: false }) })).includes('AUTO_APPLY_FLAG_OFF'))
+  assert.ok(codes(verify(state, p, { config: null })).includes('GMB_STOPPED'))
+  assert.ok(codes(verify(state, p, { safety: null })).includes('SAFETY_CONFIG_MISSING'))
+  assert.ok(codes(verify(state, p, { config: cfg({ ...ON, gmb_emergency_stop: true }) })).includes('GMB_STOPPED'))
+  assert.ok(codes(verify(state, p, { stateDir: null })).includes('GMB_STOPPED'))
 })
 
-test('イベント状態: 原子的CAS・不正遷移拒否', () => {
+// ── イベント状態・保存 ──
+test('イベント状態: 原子的CAS・不正遷移拒否・応答保存前停止は照合待ち', () => {
   const state = newState()
   assert.equal(reserveEvent(state, 'k1').ok, true)
   assert.equal(reserveEvent(state, 'k1').ok, false)
@@ -254,145 +189,85 @@ test('イベント状態: 原子的CAS・不正遷移拒否', () => {
   assert.throws(() => updateEvent(state, 'k1', 'reserved', 'confirmed'), /遷移/)
   assert.equal(updateEvent(state, 'k1', 'reserved', 'sending').ok, true)
   assert.equal(updateEvent(state, 'k1', 'reserved', 'sending').ok, false)
-  assert.equal(readEvent(state, 'k1').state, 'sending')
+  assert.deepEqual(markInterruptedSends(state), ['k1'])
+  assert.equal(readEvent(state, 'k1').state, 'reconcile_required')
+  assert.equal(listEvents(state, 'reconcile_required').length, 1)
 })
 
-// ── 7. 途中停止・応答不明 ──
-test('応答不明（タイムアウト）: 照合待ち・停止・自動再送なし', async () => {
-  const state = newState(); const p = payloadFor(); reviewed(state, p)
-  const client = fakeClient({ create: () => { throw new Error('ETIMEDOUT') } })
-  const a = await apply(p, { state, client })
-  await assert.rejects(a.run(), (e) => e.state === 'reconcile_required' && e.stopRequired)
-  assert.equal(readEvent(state, p.source_event_key).state, 'reconcile_required')
-  assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).stopped, true)
-  assert.equal(listJobs({ dir: a.dir })[0].status, 'failed')
-  const again = await apply(p, { state, client })
-  await assert.rejects(again.run(), SendBlockedError)
-  assert.equal(client.calls.create, 1, '再POSTなし')
+test('投稿リソース名: 履歴と別ファイル・期限つき・無効化で上書き。履歴に含まれない', () => {
+  const state = newState(); const t0 = Date.now()
+  reserveEvent(state, 'k2'); putPostName(state, 'k2', 'accounts/a/locations/l/localPosts/secret1', t0)
+  assert.equal(getPostName(state, 'k2', t0 + 1000), 'accounts/a/locations/l/localPosts/secret1')
+  assert.equal(getPostName(state, 'k2', t0 + 26 * 3600_000), null, '期限後は返さない')
+  assert.ok(!JSON.stringify(listEvents(state)).includes('secret1'))
+  assert.equal(redactExpiredPostNames(state, t0 + 26 * 3600_000), 1)
+  reserveEvent(state, 'k3'); putPostName(state, 'k3', 'accounts/a/locations/l/localPosts/secret2'); redactPostName(state, 'k3')
+  assert.equal(getPostName(state, 'k3'), null)
 })
 
-test('明確な拒否(4xx)はdenied+停止、認証段階の失敗はAUTH_ERRORで停止', async () => {
-  for (const [err, stop] of [[Object.assign(new Error('x'), { httpStatus: 400, definitive: true }), 'POST_REJECTED'], [Object.assign(new Error('x'), { notSent: true }), 'AUTH_ERROR']]) {
-    const state = newState(); const p = payloadFor(); reviewed(state, p)
-    const a = await apply(p, { state, client: fakeClient({ create: () => { throw err } }) })
-    await assert.rejects(a.run(), (e) => e.state === 'denied' && e.stopCode === stop)
-    assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).reason, `stop_file:${stop}`)
-  }
+test('state dir: repo内・repo内を指すsymlink・権限不足は拒否', () => {
+  assert.throws(() => assertStateDir(join(ROOT, 'tmp', 'state-inside')), /repo/)
+  const outside = mkdtempSync(join(tmpdir(), 'gmb-ln-'))
+  mkdirSync(join(ROOT, 'tmp', 'state-target'), { recursive: true })
+  const link = join(outside, 'link'); symlinkSync(join(ROOT, 'tmp', 'state-target'), link)
+  assert.throws(() => assertStateDir(link), /repo/)
+  assert.ok(assertStateDir(join(outside, 'ok')).length > 0)
 })
 
-test('送信直前・直後・応答保存前の停止（sending残り）は照合待ちへ、再送なし', async () => {
-  const state = newState(); const p = payloadFor(); reviewed(state, p)
-  reserveEvent(state, p.source_event_key); updateEvent(state, p.source_event_key, 'reserved', 'sending') // 送信記録後にプロセス停止を模擬
-  assert.deepEqual(markInterruptedSends(state), [p.source_event_key])
-  assert.equal(readEvent(state, p.source_event_key).state, 'reconcile_required')
-  const client = fakeClient()
-  await assert.rejects((await apply(p, { state, client })).run(), SendBlockedError)
-  assert.equal(client.calls.create, 0)
+// ── 読み戻し ──
+test('読み戻し判定: 全状態・名前不一致・RECURRING・取得不能', () => {
+  assert.equal(classifyReadback({ name: 'n', state: 'LIVE' }, 'n').action, 'confirmed')
+  assert.equal(classifyReadback({ name: 'other', state: 'LIVE' }, 'n').action, 'unconfirmed', '別投稿のLIVEで確認済みにしない')
+  assert.equal(classifyReadback({ name: 'n', state: 'RECURRING' }, 'n').action, 'unconfirmed')
+  assert.equal(classifyReadback({ name: 'n', state: 'PROCESSING' }, 'n').action, 'retry')
+  assert.equal(classifyReadback({ name: 'n', state: 'SCHEDULED' }, 'n').action, 'retry')
+  assert.equal(classifyReadback({ name: 'n', state: 'REJECTED' }, 'n').action, 'rejected')
+  for (const bad of [null, {}, { state: 'LIVE' }, { name: 'n' }, { name: 'n', state: 'WEIRD' }]) assert.equal(classifyReadback(bad, 'n').action, 'unconfirmed')
 })
 
-test('作成応答にname欠落: 公開未確認として停止', async () => {
-  const state = newState(); const p = payloadFor(); reviewed(state, p)
-  const a = await apply(p, { state, client: fakeClient({ create: () => ({ post_name: null, state: 'LIVE' }) }) })
-  await assert.rejects(a.run(), (e) => e.state === 'unconfirmed')
-  assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).stopped, true)
+async function pending(state, key, name = 'accounts/a/locations/l/localPosts/p1') {
+  reserveEvent(state, key); updateEvent(state, key, 'reserved', 'sending')
+  putPostName(state, key, name)
+  updateEvent(state, key, 'sending', 'accepted_readback_pending', { accepted_at: new Date().toISOString(), readback_attempt: 0 })
+}
+const stubClient = (getPost) => ({ calls: 0, async getPost(a) { this.calls += 1; return getPost(a) } })
+const LATER = () => Date.now() + 2 * 60_000
+
+test('読み戻しパス: LIVE確認でjob反映用コールバック・名前無効化。REJECTED/取得失敗/打ち切り/認証異常を区別', async () => {
+  const s1 = newState(); await pending(s1, 'kA'); const settled = []
+  const c1 = stubClient((a) => ({ name: a.postName, state: 'LIVE' }))
+  assert.equal((await runReadbackPass({ stateDir: s1, client: c1, now: LATER(), onSettled: (r, o) => settled.push([r.event_key, o]) }))[0].result, 'confirmed')
+  assert.deepEqual(settled, [['kA', 'confirmed']]); assert.equal(getPostName(s1, 'kA'), null)
+
+  const s2 = newState(); await pending(s2, 'kB')
+  await runReadbackPass({ stateDir: s2, client: stubClient(() => ({ name: 'accounts/a/locations/l/localPosts/p1', state: 'REJECTED' })), now: LATER() })
+  assert.equal(readEvent(s2, 'kB').state, 'post_rejected'); assert.ok(isGmbStopped({ config: cfg(ON), stateDir: s2 }).stopped)
+
+  const s3 = newState(); await pending(s3, 'kC')
+  assert.equal((await runReadbackPass({ stateDir: s3, client: stubClient(() => { throw new Error('boom') }), now: LATER() }))[0].result, 'fetch_failed_retry')
+  assert.equal(readEvent(s3, 'kC').state, 'accepted_readback_pending')
+
+  const s4 = newState(); await pending(s4, 'kD')
+  const auth = Object.assign(new Error('401'), { httpStatus: 401 })
+  assert.equal((await runReadbackPass({ stateDir: s4, client: stubClient(() => { throw auth }), now: LATER() }))[0].result, 'auth_error_stop')
+  assert.equal(isGmbStopped({ config: cfg(ON), stateDir: s4 }).reason, 'stop_file:AUTH_ERROR')
+
+  const s5 = newState(); await pending(s5, 'kE')
+  const c5 = stubClient(() => ({ name: 'accounts/a/locations/l/localPosts/p1', state: 'PROCESSING' }))
+  assert.equal((await runReadbackPass({ stateDir: s5, client: c5, now: Date.now() + 30_000 }))[0].result, 'not_due')
+  assert.equal(c5.calls, 0)
+  assert.equal((await runReadbackPass({ stateDir: s5, client: c5, now: Date.now() + 25 * 3600_000 }))[0].result, 'unconfirmed_cutoff')
+  assert.equal(readEvent(s5, 'kE').state, 'unconfirmed')
+
+  const s6 = newState(); await pending(s6, 'kF')
+  await runReadbackPass({ stateDir: s6, client: stubClient(() => ({ name: 'accounts/a/locations/l/localPosts/OTHER', state: 'LIVE' })), now: LATER() })
+  assert.equal(readEvent(s6, 'kF').state, 'unconfirmed', '別名のLIVE応答では公開確認済みにしない')
 })
 
-// ── 8. 読み戻し ──
-test('読み戻し判定: 全状態と取得失敗・上限到達', async () => {
-  assert.equal(classifyReadback({ name: 'n', state: 'LIVE' }).action, 'confirmed')
-  assert.equal(classifyReadback({ name: 'n', state: 'RECURRING' }).needsExtraCheck, true)
-  assert.equal(classifyReadback({ name: 'n', state: 'PROCESSING' }).action, 'retry')
-  assert.equal(classifyReadback({ name: 'n', state: 'SCHEDULED' }).action, 'retry')
-  assert.equal(classifyReadback({ name: 'n', state: 'REJECTED' }).action, 'rejected')
-  for (const bad of [null, {}, { state: 'LIVE' }, { name: 'n' }, { name: 'n', state: 'WEIRD' }]) assert.equal(classifyReadback(bad).action, 'unconfirmed')
-  const accept = async (get) => {
-    const state = newState(); const p = payloadFor(); reviewed(state, p)
-    const client = fakeClient({ get }); await (await apply(p, { state, client })).run(); return { state, client, key: p.source_event_key }
-  }
-  const r1 = await accept(() => ({ name: 'n', state: 'REJECTED' }))
-  await runReadbackPass({ stateDir: r1.state, client: r1.client, now: Date.now() + 2 * 60_000 })
-  assert.equal(readEvent(r1.state, r1.key).state, 'post_rejected'); assert.equal(isGmbStopped({ config: cfg(ON), stateDir: r1.state }).stopped, true)
-  const r2 = await accept(() => { throw new Error('boom') })
-  const o2 = await runReadbackPass({ stateDir: r2.state, client: r2.client, now: Date.now() + 2 * 60_000 })
-  assert.equal(o2[0].result, 'fetch_failed_retry'); assert.equal(readEvent(r2.state, r2.key).state, 'accepted_readback_pending')
-  const r3 = await accept(() => ({ name: 'n', state: 'PROCESSING' }))
-  assert.equal((await runReadbackPass({ stateDir: r3.state, client: r3.client, now: Date.now() + 30_000 }))[0].result, 'not_due')
-  assert.equal((await runReadbackPass({ stateDir: r3.state, client: r3.client, now: Date.now() + 25 * 3600_000 }))[0].result, 'unconfirmed_cutoff')
-  assert.equal(readEvent(r3.state, r3.key).state, 'unconfirmed')
-  assert.equal(r3.client.calls.create, 1, '読み戻し失敗で再投稿しない')
-})
-
-// ── 9. フラグ ──
-test('フラグ: OFF・設定欠落・実行途中OFFで自動送信0件', async () => {
-  const state = newState(); const p = payloadFor(); reviewed(state, p)
-  const client = fakeClient()
-  await assert.rejects((await apply(p, { state, client, flags: {} })).run(), (e) => e.blockers.some((b) => b.code === 'KIND_FLAG_OFF'))
-  await assert.rejects((await apply(p, { state, client, flags: { gmb_post_auto_all: true, gmb_post_auto: true } })).run(), (e) => e.blockers.some((b) => b.code === 'KIND_FLAG_OFF'))
-  const noCfg = verifySendConditions({ payload: p, config: null, safety: SAFETY, stateDir: state, auto: true })
-  assert.ok(noCfg.blockers.some((b) => b.code === 'GMB_STOPPED'))
-  assert.ok(verifySendConditions({ payload: p, config: cfg(ON), safety: null, stateDir: state, auto: true }).blockers.some((b) => b.code === 'SAFETY_CONFIG_MISSING'))
-  // 実行途中: 1回目のconfig読込ではON、送信直前の再読込ではOFF
-  let n = 0
-  const a = await apply(p, { state, client, loader: () => { n += 1; return n <= 1 ? cfg(ON) : cfg({}) } })
-  await assert.rejects(a.run(), (e) => e.blockers.some((b) => b.code === 'KIND_FLAG_OFF'))
-  assert.equal(client.calls.create, 0)
-  assert.equal(readEvent(state, p.source_event_key).state, 'denied')
-})
-
-test('executor: 緊急停止・実行途中OFF・重大異常で後続を止める。外部通知は注入stubのみ', async () => {
-  const state = newState()
-  const mkJob = (slug) => {
-    const p = payloadFor({ slug }); reviewed(state, p)
-    const m = makeJob(p, { status: 'review_pending' }); return { p, ...m }
-  }
-  // (a) 全フラグOFF
-  const a1 = mkJob('2026-12-02-a')
-  const notices = []
-  const notify = async (m) => { notices.push(m) }
-  const off = await runExecutor({ apply: true, config: cfg({}), dir: a1.dir, logPath: a1.logPath, stateDir: state, safety: SAFETY, client: fakeClient(), notify })
-  assert.equal(off.executed.length, 0)
-  // (b) 緊急停止flag
-  const stop = await runExecutor({ apply: true, config: cfg({ ...ON, gmb_emergency_stop: true }), dir: a1.dir, logPath: a1.logPath, stateDir: state, safety: SAFETY, client: fakeClient(), notify })
-  assert.match(stop.skipped, /緊急停止/)
-  // (c) 1件目が応答不明 → 2件目は送信されない
-  const dir = mkdtempSync(join(tmpdir(), 'gmb-q2-')); const logPath = join(dir, 'l.jsonl')
-  const ps = ['2026-12-03-b', '2026-12-04-c'].map((slug) => { const p = payloadFor({ slug }); reviewed(state, p); const m = makeJob(p, { status: 'review_pending' }); saveJob(m.job, { dir, logPath }); return p })
-  const client = fakeClient({ create: () => { throw new Error('ECONNRESET') } })
-  const res = await runExecutor({ apply: true, config: cfg(ON), dir, logPath, stateDir: state, safety: SAFETY, client, notify })
-  assert.equal(client.calls.create, 1)
-  assert.ok(res.halted)
-  assert.deepEqual(notices, [], '失敗時・停止時に外部通知しない')
-  assert.equal(ps.length, 2)
-})
-
-test('executor: 送信前検証に落ちたjobは承認記録も送信もされずreview_pendingのまま', async () => {
-  const state = newState(); const p = payloadFor({ slug: '2026-12-05-noev' }) // 証拠なし
-  const m = makeJob(p, { status: 'review_pending' })
-  const client = fakeClient()
-  const res = await runExecutor({ apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, client, notify: async () => { throw new Error('通知禁止') } })
-  assert.equal(client.calls.create, 0)
-  assert.ok(res.executed[0].blocked.includes('EVIDENCE_MISSING'))
-  assert.equal(listJobs({ dir: m.dir })[0].status, 'review_pending')
-})
-
-// ── 10. 情報保護 ──
-test('ログ・停止記録・イベント記録に本文/URL/認証情報が残らない', async () => {
-  const state = newState(); const p = payloadFor({ draft_text: `【ブログ更新】秘密の本文ABC https://${HOST}/blog/2026-12-01-dummy` }); reviewed(state, p)
-  const a = await apply(p, { state, client: fakeClient({ create: () => { throw new Error('ETIMEDOUT Bearer abcdefghijkl1234') } }) })
-  await assert.rejects(a.run())
-  const dump = [readFileSync(a.logPath, 'utf8'), readFileSync(join(state, 'GMB_STOP'), 'utf8'), JSON.stringify(listEvents(state)), JSON.stringify(listJobs({ dir: a.dir }))].join('\n')
-  assert.ok(!dump.includes('秘密の本文ABC'))
-  assert.ok(!dump.includes('abcdefghijkl1234'))
-  assert.ok(!dump.includes(HOST))
-})
-
-test('state dir は repo 外のみ・未設定はfail closed', () => {
-  assert.throws(() => assertStateDir(join(ROOT, 'tmp', 'state-inside')), /repo の外/)
-  const files = readdirSync(ROOT)
-  assert.ok(!files.includes('review-evidence.jsonl'))
-})
-
-test('テスト全体の通信禁止: fetchトラップが有効で、実クライアント(Keychain/OAuth)経路は一切使わない', async () => {
-  assert.throws(() => globalThis.fetch('https://example.invalid/'), /NETWORK_FORBIDDEN_IN_TEST/)
-  // applyJob は client 未指定だと defaultGmbClient（認証情報を読む実経路）になるため、本テストでは常に偽clientを注入している
+// ── 情報保護 ──
+test('停止記録・イベント記録に本文/URL/投稿名が残らない（イベント側の確認）', async () => {
+  const state = newState(); await pending(state, 'kG', 'accounts/a/locations/l/localPosts/SECRETNAME')
+  await runReadbackPass({ stateDir: state, client: stubClient(() => ({ name: 'x', state: 'WEIRD' })), now: LATER() })
+  const dump = JSON.stringify(listEvents(state)) + readFileSync(join(state, 'GMB_STOP'), 'utf8')
+  assert.ok(!dump.includes('SECRETNAME'))
 })

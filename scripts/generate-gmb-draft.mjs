@@ -18,7 +18,8 @@ import { GMB_POST_KINDS } from './lib/gmb-safety/kinds.mjs'
 import { loadSafetyConfig } from './lib/gmb-safety/guard.mjs'
 import { buildArticleUrl, checkBodyUrls, validateGmbUrl } from './lib/gmb-safety/url.mjs'
 import { buildEventKey } from './lib/gmb-safety/event-store.mjs'
-import { payloadHash } from './lib/gmb-safety/evidence.mjs'
+import { getPostPublicationStatus } from './lib/post-publication-status.mjs'
+import { dotted, payloadHash } from './lib/gmb-safety/evidence.mjs'
 
 export const GMB_DRAFTS_DIR = join(ROOT, 'content', 'gmb-drafts')
 const POSTS_DIR = join(ROOT, 'content', 'posts')
@@ -40,19 +41,17 @@ const TEMPLATES = Object.freeze({
   oral_care_tip: (body) => `【お口の健康メモ】${body}\n\n気になる症状がある場合は、お早めにご相談ください。`,
 })
 
-// 記事が「公開確定」か。ファイルの存在だけでは公開済みと判定しない。
-export function assertPostPublished(data, today = getTodayJst()) {
-  const reasons = []
-  if (data.draft === true) reasons.push('draft:true')
-  if (!(data.reviewed === true || data.auto_approved === true)) reasons.push('未承認 (reviewed/auto_approved)')
-  if (data.publication_status === 'draft' || data.publication_status === 'rejected') reasons.push(`publication_status=${data.publication_status}`)
-  const when = String(data.publish_at ?? data.date ?? '').slice(0, 10)
-  if (!when || when > today) reasons.push('公開日が未来または不明')
-  if (reasons.length > 0) throw new Error(`記事は公開確定していません: ${reasons.join(' / ')}`)
+// 記事が「公開確定」か。既存の正規判定(getPostPublicationStatus)を共用する。ファイルの存在だけでは公開済みと判定しない。
+export function assertPostPublished(data, { today = getTodayJst(), content = '', path } = {}) {
+  const status = getPostPublicationStatus(data, { today, content, path })
+  if (!status.publishable) {
+    const why = status.reasons.length ? status.reasons.join(' / ') : '公開条件を満たしません'
+    throw new Error(`記事は公開確定していません: ${why}`)
+  }
 }
 
 export function buildGmbDraft({
-  postType, inputText, postFile = null, locationRef = null, publishEventId = null, month = null,
+  postType, inputText, postFile = null, locationRef = null, month = null,
   safety = loadSafetyConfig(), postsDir = POSTS_DIR, today = getTodayJst(),
 }) {
   if (!(postType in GMB_POST_TYPES)) {
@@ -70,9 +69,8 @@ export function buildGmbDraft({
     slug = postFile.replace(/\.md$/, '')
     const path = join(postsDir, `${slug}.md`)
     if (!existsSync(path)) throw new Error(`記事が見つかりません: ${postFile}`)
-    const { data } = matter(readFileSync(path, 'utf8'))
-    assertPostPublished(data, today)
-    if (!publishEventId) throw new Error('blog_summary には公開確定イベントID (--publish-event) が必要です')
+    const { data, content } = matter(readFileSync(path, 'utf8'))
+    assertPostPublished(data, { today, content, path })
     title = redactSecrets(String(data.title ?? ''))
     body = redactSecrets(String(data.excerpt ?? ''))
     // 下書き生成時の第1段階URL検証。公開ドメイン未設定・不正なら停止（推測のURLは作らない）
@@ -99,7 +97,7 @@ export function buildGmbDraft({
   // 元イベント一意キー（本文は含めない）。位置情報が無い種別は null（送信前検証でブロックされる）
   let sourceEventKey = null
   if (locationRef) {
-    if (postType === 'blog_summary') sourceEventKey = buildEventKey({ kind: postType, locationRef, slug, publishEventId })
+    if (postType === 'blog_summary') sourceEventKey = buildEventKey({ kind: postType, locationRef, slug })
     else if (postType === 'monthly_notice') sourceEventKey = buildEventKey({ kind: postType, locationRef, month })
   }
   const payload = {
@@ -109,8 +107,8 @@ export function buildGmbDraft({
   return { draftText, ctaUrl, warnings, locationRef, sourceEventKey, payloadHash: payloadHash(payload) }
 }
 
-export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false, locationRef = null, publishEventId = null, month = null }) {
-  const { draftText, ctaUrl, warnings, sourceEventKey, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, publishEventId, month })
+export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false, locationRef = null, month = null }) {
+  const { draftText, ctaUrl, warnings, sourceEventKey, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, month })
   const jobType = GMB_POST_TYPES[postType]
 
   let job = createJob({
@@ -120,6 +118,8 @@ export function generateGmbDraft({ postType, inputText, postFile = null, dryRun 
     targetChannels: ['gmb'],
     riskLevel: postType === 'campaign' ? 'medium' : 'low',
   })
+  // 承認対象の内容を job に固定する（immutable）。承認後の下書き差し替えは送信直前に検知される
+  job = { ...job, payload_hash: dotted(hash), source_event_key: sourceEventKey, location_ref: locationRef }
   job = transitionJob(job, 'draft_generated')
   job = transitionJob(job, 'review_pending')
 
@@ -164,15 +164,14 @@ function main() {
   const inputText = getArg('input')
   const postFile = getArg('post')
   const locationRef = getArg('location') ?? null
-  const publishEventId = getArg('publish-event') ?? null
   const month = getArg('month') ?? null
   const dryRun = process.argv.includes('--dry-run')
   if (!postType || (!inputText && !postFile)) {
-    console.error('使い方: node scripts/generate-gmb-draft.mjs --type <update|emergency_notice|schedule_change|campaign|blog_summary|monthly_notice|oral_care_tip> (--input "本文" | --post <slug> --publish-event <id>) [--location <拠点内部参照>] [--month YYYY-MM] [--dry-run]')
+    console.error('使い方: node scripts/generate-gmb-draft.mjs --type <update|emergency_notice|schedule_change|campaign|blog_summary|monthly_notice|oral_care_tip> (--input "本文" | --post <slug>) [--location <拠点内部参照>] [--month YYYY-MM] [--dry-run]')
     process.exit(1)
   }
   try {
-    const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun, locationRef, publishEventId, month })
+    const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun, locationRef, month })
     console.log(`✅ GMB投稿下書きを生成しました (${dryRun ? 'dry-run・保存なし' : '保存済み'})`)
     console.log(`   job: ${job.id} [${job.status}] gate=${job.gate_policy}`)
     for (const warning of draft.warnings) console.warn(`   ⚠ ${warning}`)

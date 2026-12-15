@@ -1,17 +1,20 @@
 // readback.mjs — 作成受付と公開確認の分離。読み戻し状態の判定と再確認スケジュール。
-import { listEvents, updateEvent } from './event-store.mjs'
+import { getPostName, listEvents, redactPostName, updateEvent } from './event-store.mjs'
 import { triggerGmbStop } from './stop.mjs'
 
 // 初回案: 1,5,15,60分, 6時間, 24時間後。24時間で打ち切り（運用上の提案値）
 export const READBACK_SCHEDULE_MIN = Object.freeze([1, 5, 15, 60, 360, 1440])
 export const READBACK_CUTOFF_MIN = 1440
 
-export function classifyReadback(res) {
+// requestedName: 要求した投稿リソース名。応答のnameが一致しない場合は別投稿の応答として未確認扱い。
+export function classifyReadback(res, requestedName = null) {
   const state = res?.state
   if (!res || typeof res !== 'object' || !res.name || typeof state !== 'string') return { action: 'unconfirmed', reason: 'missing_name_or_state' }
+  if (requestedName !== null && res.name !== requestedName) return { action: 'unconfirmed', reason: 'name_mismatch' }
   switch (state) {
     case 'LIVE': return { action: 'confirmed', reason: 'live' }
-    case 'RECURRING': return { action: 'confirmed', reason: 'recurring', needsExtraCheck: true }
+    // 第1段階は定期投稿を作らない。RECURRINGは予定外 = 追加確認が必要なので公開確認済みにしない
+    case 'RECURRING': return { action: 'unconfirmed', reason: 'unexpected_recurring', needsExtraCheck: true }
     case 'PROCESSING': return { action: 'retry', reason: 'processing' }
     case 'SCHEDULED': return { action: 'retry', reason: 'scheduled_wait' }
     case 'REJECTED': return { action: 'rejected', reason: 'rejected' }
@@ -24,9 +27,13 @@ export function nextReadbackDueMs(attempt) {
   return m === undefined ? null : m * 60_000
 }
 
+const isAuthError = (err) => err?.notSent === true || err?.httpStatus === 401 || err?.httpStatus === 403
+
 // 1回の読み戻しパス。client.getPost({postName}) は注入（テストは偽クライアント）。
-export async function runReadbackPass({ stateDir, client, now = Date.now(), onConfirmed = null }) {
+// onSettled(record, outcome): 終端(confirmed / post_rejected / unconfirmed)に達したイベントをjobへ反映する。
+export async function runReadbackPass({ stateDir, client, now = Date.now(), onSettled = null }) {
   const out = []
+  const settle = async (rec, outcome) => { redactPostName(stateDir, rec.event_key); if (onSettled) await onSettled(rec, outcome) }
   for (const ev of listEvents(stateDir, 'accepted_readback_pending')) {
     const accepted = Date.parse(ev.accepted_at ?? ev.history[ev.history.length - 1].at)
     const attempt = ev.readback_attempt ?? 0
@@ -34,36 +41,48 @@ export async function runReadbackPass({ stateDir, client, now = Date.now(), onCo
     const elapsedMin = (now - accepted) / 60_000
     if (due === null || elapsedMin >= READBACK_CUTOFF_MIN + 1) {
       const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'unconfirmed', { note: 'readback_cutoff' })
-      if (r.ok) triggerGmbStop(stateDir, 'READBACK_UNCONFIRMED')
+      if (r.ok) { triggerGmbStop(stateDir, 'READBACK_UNCONFIRMED'); await settle(r.record, 'unconfirmed') }
       out.push({ key: ev.event_key, result: 'unconfirmed_cutoff' })
       continue
     }
     if (now - accepted < due) { out.push({ key: ev.event_key, result: 'not_due' }); continue }
+    const postName = getPostName(stateDir, ev.event_key, now)
+    if (!postName) {
+      const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'unconfirmed', { note: 'post_name_unavailable' })
+      triggerGmbStop(stateDir, 'READBACK_UNCONFIRMED')
+      if (r.ok) await settle(r.record, 'unconfirmed')
+      out.push({ key: ev.event_key, result: 'unconfirmed' })
+      continue
+    }
     let res = null
-    try { res = ev.post_name ? await client.getPost({ postName: ev.post_name }) : null } catch { res = null }
-    const verdict = classifyReadback(res)
+    try { res = await client.getPost({ postName }) } catch (err) {
+      if (isAuthError(err)) { // 認証・権限異常は一時障害として扱わず即時停止（状態は保持し、先生の解除後に再開）
+        triggerGmbStop(stateDir, 'AUTH_ERROR')
+        out.push({ key: ev.event_key, result: 'auth_error_stop' })
+        continue
+      }
+      updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'accepted_readback_pending', { readback_attempt: attempt + 1 })
+      out.push({ key: ev.event_key, result: 'fetch_failed_retry' })
+      continue
+    }
+    const verdict = classifyReadback(res, postName)
     if (verdict.action === 'confirmed') {
       const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'confirmed', { confirmed_state: res.state })
-      if (r.ok && onConfirmed) await onConfirmed(r.record)
+      if (r.ok) await settle(r.record, 'confirmed')
       out.push({ key: ev.event_key, result: 'confirmed' })
     } else if (verdict.action === 'retry') {
       updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'accepted_readback_pending', { readback_attempt: attempt + 1 })
       out.push({ key: ev.event_key, result: 'retry' })
     } else if (verdict.action === 'rejected') {
-      updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'post_rejected', {})
+      const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'post_rejected', {})
       triggerGmbStop(stateDir, 'POST_REJECTED')
+      if (r.ok) await settle(r.record, 'post_rejected')
       out.push({ key: ev.event_key, result: 'rejected' })
     } else {
-      // 取得不能・name欠落・不明状態: 公開未確認として停止（自動再投稿はしない）
-      if (!ev.post_name || res) {
-        updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'unconfirmed', { note: verdict.reason })
-        triggerGmbStop(stateDir, 'READBACK_UNCONFIRMED')
-        out.push({ key: ev.event_key, result: 'unconfirmed' })
-      } else {
-        // 一時的な取得失敗は次回予定時刻に再試行（上限=24時間で打ち切り）
-        updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'accepted_readback_pending', { readback_attempt: attempt + 1 })
-        out.push({ key: ev.event_key, result: 'fetch_failed_retry' })
-      }
+      const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'unconfirmed', { note: verdict.reason })
+      triggerGmbStop(stateDir, 'READBACK_UNCONFIRMED')
+      if (r.ok) await settle(r.record, 'unconfirmed')
+      out.push({ key: ev.event_key, result: 'unconfirmed' })
     }
   }
   return out

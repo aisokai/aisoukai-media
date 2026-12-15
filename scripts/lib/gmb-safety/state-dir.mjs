@@ -1,9 +1,10 @@
-// state-dir.mjs — 自前の証拠・送信試行記録の置き場（repo外・アクセス制限）。未設定ならfail closed。
-import { chmodSync, mkdirSync, realpathSync } from 'node:fs'
+// state-dir.mjs — 自前の証拠・送信試行記録の置き場（repo外・アクセス制限）。未設定・不適合ならfail closed。
+import { chmodSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const REPO_ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'))
+const inside = (p) => p === REPO_ROOT || p.startsWith(REPO_ROOT + sep)
 
 export function resolveStateDir(env = process.env) {
   const dir = env.GMB_STATE_DIR
@@ -13,12 +14,16 @@ export function resolveStateDir(env = process.env) {
 
 export function assertStateDir(dir) {
   const abs = resolve(dir)
-  if (abs === REPO_ROOT || abs.startsWith(REPO_ROOT + sep)) {
-    throw new Error('state dir は repo の外に置く必要があります')
-  }
+  // 作成前: 既存の最も近い祖先の実体パスで境界判定（symlink経由のrepo内部指定を作成前に拒否）
+  let probe = abs
+  while (!existsSync(probe)) probe = dirname(probe)
+  if (inside(realpathSync(probe)) || inside(abs)) throw new Error('state dir は repo の外に置く必要があります')
   mkdirSync(abs, { recursive: true, mode: 0o700 })
-  try { chmodSync(abs, 0o700) } catch { /* 権限変更不可でも続行せず後続検査 */ }
-  return realpathSync(abs)
+  const real = realpathSync(abs)
+  if (inside(real)) throw new Error('state dir の実体が repo 内です')
+  chmodSync(real, 0o700) // 失敗は例外のまま停止
+  if ((statSync(real).mode & 0o077) !== 0) throw new Error('state dir の権限が制限されていません (0700 が必要)')
+  return real
 }
 
 export const stateSub = (stateDir, name) => {
