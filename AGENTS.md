@@ -132,6 +132,18 @@ Policy version: `aisoukai-media-tiered-blog-sns-2026-11-06`（変更なし）。
 - データ宣言追加: 本節の対象操作に限り、同意取得済み・匿名化済みの症例写真と症例記事（未承認ドラフト）をスコープに追加。
 <!-- END:case-blog-intake-20261125 -->
 
+<!-- BEGIN:gmb-limited-exception-20261215 -->
+## GMB限定例外（要約、2026-12-15）
+
+Policy version: `aisoukai-media-tiered-blog-sns-2026-11-06`（変更なし）。
+詳細全文: `docs/policy-amendments/gmb-limited-exception-20261215.md`（GMB に関係する作業では必ず読むこと）
+
+- **対象**: 三谷ファミリー歯科クリニックの公式GMB拠点のみ。自動投稿は `blog_summary` と `monthly_notice` のみ（種別別フラグ。先生のみがON/OFF）。許可ホストは `aisoukai-media.vercel.app` のみ。
+- **許可する実操作**: 先生本人の統合とGoogle側確認の後に限り、限定読取（接続・拠点一致・既存投稿確認）、承認済み初回お知らせ1件（2026-12-21まで）、読み戻し。初回成功後の自動化と定期実行は先生の有効化後のみ。
+- **対象外のまま**: 口コミ返信（human gate 維持）、キャンペーン、患者特定可能内容、クレーム、個別相談、臨時休診・緊急告知の無人投稿、画像付き・イベント・オファー・定期投稿、自動削除・修正、外部通知。
+- **解錠しないもの**: 秘密情報・患者情報・私信の読み書き、THIRD_PARTY_HUMAN_DATA_TRANSFER、外部AI API、破壊的操作、決済。旧 `one_shot_manual_gmb_public_read_only_retrieval` は復活しない。フラグ・launchd・cron の変更は先生のみ。
+<!-- END:gmb-limited-exception-20261215 -->
+
 ---
 
 ## Policy Amendments 索引
@@ -150,3 +162,4 @@ Policy version: `aisoukai-media-tiered-blog-sns-2026-11-06`（変更なし）。
 | 2026-10-07 | 画像生成の改定 | aisoukai-media-tiered-blog-2026-09-14 | `docs/policy-amendments/image-generation-amendment-20261007.md` | ブログ画像生成・OpenAI 画像 API 使用時 |
 | 2026-11-06 | SNS AI相互監視（全文） | aisoukai-media-tiered-blog-sns-2026-11-06 | `docs/policy-amendments/sns-mutual-review-20261106.md` | SNS 投稿・GMB 口コミ返信・media-gate.json 設定時 |
 | 2026-11-25 | 症例ブログ取り込み（全文） | aisoukai-media-tiered-blog-sns-2026-11-06 | `docs/policy-amendments/case-blog-intake-20261125.md` | 症例写真・症例記事の取り込み・push 時 |
+| 2026-12-15 | GMB限定例外 | aisoukai-media-tiered-blog-sns-2026-11-06 | `docs/policy-amendments/gmb-limited-exception-20261215.md` | GMB 投稿・読み戻し・実行契約・gmb-safety 設定時 |
