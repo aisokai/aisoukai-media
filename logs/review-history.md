@@ -994,3 +994,17 @@ reviewed_by: 三谷
 date: 2026-12-11
 publish_at: 2026-12-11
 
+## 2026-12-14T08:39:43.787+09:00
+datetime: 2026-12-14T08:39:43.787+09:00
+action: approve
+slug: 2026-12-14-mwf-b50e9ee3f7bbcd988722e57ae12c39cc6b14aa13e871288252dcc55326b95f56
+reviewed_by: 三谷
+date: 2026-12-14
+
+## 2026-12-14T08:39:50.632+09:00
+datetime: 2026-12-14T08:39:50.632+09:00
+action: approve
+slug: 2026-12-02-mwf-87c327d200e3ae4c3d34444318f48a225f66a9cd231e1f138015724ae2c3f654
+reviewed_by: 三谷
+date: 2026-12-02
+

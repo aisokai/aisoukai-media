@@ -4219,6 +4219,42 @@
         "status": "visually_matched",
         "evidence": "2026-12-11に画像の実物を確認（蓋を閉めた淡い青緑色のケース、畳んだタオル、水の入ったコップ。装飾として丸いトレーと葉の小枝。入れ歯・歯・人物・手・文字・ロゴ・手順描写なし）。同日、先生が具体画像の登録を承認。記事は未作成。"
       }
+    },
+    {
+      "id": "generated-aec75bd38d4a6740fcff16eb6f441101ced31d0a832b812eb7a67e5be9426e4c",
+      "category": "general",
+      "title": "スポーツ用マウスガードを作る目安：歯科で作るカスタムタイプの基礎知識",
+      "format": "png",
+      "sha256": "aec75bd38d4a6740fcff16eb6f441101ced31d0a832b812eb7a67e5be9426e4c",
+      "source_filename": "aec75bd38d4a6740fcff16eb6f441101ced31d0a832b812eb7a67e5be9426e4c.png",
+      "usage_status": "active",
+      "created_at": "2026-12-13T23:37:38.819Z",
+      "updated_at": "2026-12-13T23:37:38.819Z",
+      "width": 1536,
+      "height": 1024,
+      "path": "/images/library/generated/aec75bd38d4a6740fcff16eb6f441101ced31d0a832b812eb7a67e5be9426e4c.png",
+      "alt": "スポーツ用マウスガードを作る目安：歯科で作るカスタムタイプの基礎知識を説明するイラスト",
+      "content_sha256": "aec75bd38d4a6740fcff16eb6f441101ced31d0a832b812eb7a67e5be9426e4c",
+      "git_blob": "9802d0ab4fd7947b2026932220336e9e41aac487",
+      "license_status": "approved",
+      "license_source": "https://openai.com/policies/services-agreement/",
+      "license_note": "既存アカウントでこのブログ用に生成。先生による生成・利用の許諾に基づく利用。出力の独占性・著作権成立・法的審査を保証するものではない。",
+      "topic_assignment": {
+        "topic_id": "TOPIC-20261113-007",
+        "title": "スポーツ用マウスガードを作る目安：歯科で作るカスタムタイプの基礎知識",
+        "status": "visually_matched",
+        "evidence": "openai:chatcmpl-EunQK0FnxaazM3Ft03IpNuMRqsIlS:aec75bd38d4a6740fcff16eb6f441101ced31d0a832b812eb7a67e5be9426e4c"
+      },
+      "generation_provenance": {
+        "topic_version": "8a5b38d68166bb90dd91a7715c56fb3c70346861e8506e7a19321d9a81d87f13",
+        "content_sha256": "aec75bd38d4a6740fcff16eb6f441101ced31d0a832b812eb7a67e5be9426e4c",
+        "model": "gpt-image-2.5-sunburst",
+        "operation": "teacher-approved-blog-images-2026-10-07",
+        "usage_evidence": "teacher_20261007_automatic_generation_with_teacher_theme_adoption",
+        "created_at": "2026-12-13T23:37:38.819Z",
+        "request_id": "req_1e79c7e7e88843d7b03f54111e9c6e23",
+        "visual_review_id": "chatcmpl-EunQK0FnxaazM3Ft03IpNuMRqsIlS"
+      }
     }
   ]
 }
