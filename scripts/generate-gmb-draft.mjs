@@ -139,7 +139,7 @@ export function generateGmbDraft({ postType, inputText, postFile = null, dryRun 
     riskLevel: postType === 'campaign' ? 'medium' : 'low',
   })
   // 承認対象の内容を job に固定する（immutable）。承認後の下書き差し替えは送信直前に検知される
-  job = { ...job, payload_hash: dotted(hash), source_event_key: sourceEventKey, location_ref: locationRef, source_content_version: sourceContentVersion }
+  job = { ...job, payload_hash: dotted(hash), source_event_key: sourceEventKey, location_ref: locationRef, source_content_version: sourceContentVersion, approved_post_id: approvedPostId }
   job = transitionJob(job, 'draft_generated')
   job = transitionJob(job, 'review_pending')
 

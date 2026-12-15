@@ -1,4 +1,5 @@
 // readback.mjs — 作成受付と公開確認の分離。読み戻し状態の判定と再確認スケジュール。
+import { createHash } from 'node:crypto'
 import { getPostName, listEvents, redactPostName, updateEvent } from './event-store.mjs'
 import { hasStopCode, triggerGmbStop } from './stop.mjs'
 
@@ -7,12 +8,23 @@ export const READBACK_SCHEDULE_MIN = Object.freeze([1, 5, 15, 60, 360, 1440])
 export const READBACK_CUTOFF_MIN = 1440
 
 // requestedName: 要求した投稿リソース名。応答のnameが一致しない場合は別投稿の応答として未確認扱い。
-export function classifyReadback(res, requestedName = null) {
+// 本文・リンクの照合用ハッシュ（実値ではなく指紋のみを保存・比較する）。改行コードと前後の空白は正規化する
+const norm = (v) => String(v ?? '').replace(/\r\n/g, '\n').trim()
+export const contentSha = (v) => createHash('sha256').update(norm(v)).digest('hex')
+
+// expected: { summarySha, ctaSha }。LIVE でも本文・リンクが一致しない（または照合材料がない）場合は公開確認済みにしない（停止側）
+export function classifyReadback(res, requestedName = null, expected = null) {
   const state = res?.state
   if (!res || typeof res !== 'object' || !res.name || typeof state !== 'string') return { action: 'unconfirmed', reason: 'missing_name_or_state' }
   if (requestedName !== null && res.name !== requestedName) return { action: 'unconfirmed', reason: 'name_mismatch' }
   switch (state) {
-    case 'LIVE': return { action: 'confirmed', reason: 'live' }
+    case 'LIVE': {
+      if (!expected?.summarySha || expected.ctaSha === undefined || expected.ctaSha === null) return { action: 'unconfirmed', reason: 'expected_content_missing' }
+      if (typeof res.summary !== 'string') return { action: 'unconfirmed', reason: 'summary_not_returned' }
+      if (contentSha(res.summary) !== expected.summarySha) return { action: 'unconfirmed', reason: 'summary_mismatch' }
+      if (contentSha(res.cta_url ?? '') !== expected.ctaSha) return { action: 'unconfirmed', reason: 'cta_url_mismatch' }
+      return { action: 'confirmed', reason: 'live' }
+    }
     // 第1段階は定期投稿を作らない。RECURRINGは予定外 = 追加確認が必要なので公開確認済みにしない
     case 'RECURRING': return { action: 'unconfirmed', reason: 'unexpected_recurring', needsExtraCheck: true }
     case 'PROCESSING': return { action: 'retry', reason: 'processing' }
@@ -67,7 +79,7 @@ export async function runReadbackPass({ stateDir, client, now = Date.now(), onSe
       out.push({ key: ev.event_key, result: 'fetch_failed_retry' })
       continue
     }
-    const verdict = classifyReadback(res, postName)
+    const verdict = classifyReadback(res, postName, { summarySha: ev.expected_summary_sha, ctaSha: ev.expected_cta_sha })
     if (verdict.action === 'confirmed') {
       const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'confirmed', { confirmed: true }) // API由来の状態値は保存しない
       if (r.ok) await settle(r.record, 'confirmed')

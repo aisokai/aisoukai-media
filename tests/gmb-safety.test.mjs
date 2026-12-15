@@ -16,7 +16,7 @@ import {
   reserveEvent, updateEvent,
 } from '../scripts/lib/gmb-safety/event-store.mjs'
 import { verifySendConditions } from '../scripts/lib/gmb-safety/guard.mjs'
-import { classifyReadback, runReadbackPass } from '../scripts/lib/gmb-safety/readback.mjs'
+import { classifyReadback, contentSha, runReadbackPass } from '../scripts/lib/gmb-safety/readback.mjs'
 import { assertStateDir, stateSub } from '../scripts/lib/gmb-safety/state-dir.mjs'
 import { contentVersionOf, defaultPublicationCheck, findPublicationRecord, recordPublicationConfirmation } from '../scripts/lib/gmb-safety/publication.mjs'
 import { assertApprovalBinding } from '../scripts/lib/gmb-safety/binding.mjs'
@@ -225,7 +225,17 @@ test('state dir: repo内・repo内を指すsymlink・権限不足は拒否', () 
 
 // ── 読み戻し ──
 test('読み戻し判定: 全状態・名前不一致・RECURRING・取得不能', () => {
-  assert.equal(classifyReadback({ name: 'n', state: 'LIVE' }, 'n').action, 'confirmed')
+  const exp = { summarySha: contentSha('本文'), ctaSha: contentSha('https://h.example-ok/x') }
+  const live = { name: 'n', state: 'LIVE', summary: '本文', cta_url: 'https://h.example-ok/x' }
+  assert.equal(classifyReadback(live, 'n', exp).action, 'confirmed')
+  // P2-27: LIVE でも本文・リンクが違う/返らない/照合材料がない場合は公開確認済みにしない（停止側）
+  assert.equal(classifyReadback({ ...live, summary: '別の本文' }, 'n', exp).reason, 'summary_mismatch')
+  assert.equal(classifyReadback({ ...live, cta_url: 'https://h.example-ok/y' }, 'n', exp).reason, 'cta_url_mismatch')
+  assert.equal(classifyReadback({ ...live, cta_url: null }, 'n', exp).reason, 'cta_url_mismatch')
+  assert.equal(classifyReadback({ name: 'n', state: 'LIVE' }, 'n', exp).reason, 'summary_not_returned')
+  assert.equal(classifyReadback(live, 'n').reason, 'expected_content_missing')
+  assert.equal(classifyReadback({ ...live, summary: '本文\r\n' }, 'n', exp).action, 'confirmed', '改行コード・前後空白の差は許容')
+  assert.equal(classifyReadback({ ...live, cta_url: undefined }, 'n', { summarySha: exp.summarySha, ctaSha: contentSha('') }).action, 'confirmed', 'リンク無しの投稿')
   assert.equal(classifyReadback({ name: 'other', state: 'LIVE' }, 'n').action, 'unconfirmed', '別投稿のLIVEで確認済みにしない')
   assert.equal(classifyReadback({ name: 'n', state: 'RECURRING' }, 'n').action, 'unconfirmed')
   assert.equal(classifyReadback({ name: 'n', state: 'PROCESSING' }, 'n').action, 'retry')
@@ -237,14 +247,14 @@ test('読み戻し判定: 全状態・名前不一致・RECURRING・取得不能
 async function pending(state, key, name = 'accounts/a/locations/l/localPosts/p1') {
   reserveEvent(state, key); updateEvent(state, key, 'reserved', 'sending')
   putPostName(state, key, name)
-  updateEvent(state, key, 'sending', 'accepted_readback_pending', { accepted_at: new Date().toISOString(), readback_attempt: 0 })
+  updateEvent(state, key, 'sending', 'accepted_readback_pending', { accepted_at: new Date().toISOString(), readback_attempt: 0, expected_summary_sha: contentSha('S'), expected_cta_sha: contentSha('') })
 }
 const stubClient = (getPost) => ({ calls: 0, async getPost(a) { this.calls += 1; return getPost(a) } })
 const LATER = () => Date.now() + 2 * 60_000
 
 test('読み戻しパス: LIVE確認でjob反映用コールバック・名前無効化。REJECTED/取得失敗/打ち切り/認証異常を区別', async () => {
   const s1 = newState(); await pending(s1, 'kA'); const settled = []
-  const c1 = stubClient((a) => ({ name: a.postName, state: 'LIVE' }))
+  const c1 = stubClient((a) => ({ name: a.postName, state: 'LIVE', summary: 'S', cta_url: null }))
   assert.equal((await runReadbackPass({ stateDir: s1, client: c1, now: LATER(), onSettled: (r, o) => settled.push([r.event_key, o]) }))[0].result, 'confirmed')
   assert.deepEqual(settled, [['kA', 'confirmed']]); assert.equal(getPostName(s1, 'kA'), null)
 
@@ -269,7 +279,7 @@ test('読み戻しパス: LIVE確認でjob反映用コールバック・名前�
   assert.equal(readEvent(s5, 'kE').state, 'unconfirmed')
 
   const s6 = newState(); await pending(s6, 'kF')
-  await runReadbackPass({ stateDir: s6, client: stubClient(() => ({ name: 'accounts/a/locations/l/localPosts/OTHER', state: 'LIVE' })), now: LATER() })
+  await runReadbackPass({ stateDir: s6, client: stubClient(() => ({ name: 'accounts/a/locations/l/localPosts/OTHER', state: 'LIVE', summary: 'S', cta_url: null })), now: LATER() })
   assert.equal(readEvent(s6, 'kF').state, 'unconfirmed', '別名のLIVE応答では公開確認済みにしない')
 })
 
