@@ -21,6 +21,7 @@ import { SendBlockedError, loadSafetyConfig, verifySendConditions } from './gmb-
 import { SendOutcomeError, sendGmbPost } from './gmb-safety/send.mjs'
 import { resolveStateDir } from './gmb-safety/state-dir.mjs'
 import { eventRef, listEvents } from './gmb-safety/event-store.mjs'
+import { STOP_CODES } from './gmb-safety/stop.mjs'
 import { defaultPublicationCheck } from './gmb-safety/publication.mjs'
 
 export const GMB_APPLYABLE_TYPES = Object.freeze([
@@ -275,6 +276,12 @@ export function settleJobFromReadback({ eventRecord, outcome, dir, logPath }) {
   return failed
 }
 
+function deniedStopCode(rec) {
+  if (STOP_CODES.includes(rec.note)) return rec.note
+  if (typeof rec.note === 'string' && rec.note.startsWith('create_state_rejected')) return 'POST_REJECTED'
+  return 'GUARD_BLOCK_CRITICAL' // 理由不明のdeniedも停止側へ（SEND_OUTCOME_UNKNOWNとは区別）
+}
+
 // 終端/受付済みイベントがあるのにjobが追随していない状態（受付直後・状態反映途中の中断）を復旧する。
 // 対象: scheduled（終端イベント）と approved（送信後にscheduled保存前で中断）。送信は一切しない。
 export function reconcileScheduledJobs({ stateDir, dir, logPath }) {
@@ -301,7 +308,9 @@ export function reconcileScheduledJobs({ stateDir, dir, logPath }) {
       }
       settled.push(j.id)
     } else {
-      const j = transitionJob(job, 'failed', { error: { message: `event_${rec.state}`, stop_code: 'SEND_OUTCOME_UNKNOWN' } })
+      // 保存済みの denied は理由コード(認証異常等)を尊重する。それ以外(reconcile_required等)は成否不明のまま。
+      const stop = rec.state === 'denied' ? deniedStopCode(rec) : 'SEND_OUTCOME_UNKNOWN'
+      const j = transitionJob(job, 'failed', { error: { message: `event_${rec.state}`, stop_code: stop } })
       saveJob(j, { dir, logPath })
       settled.push(j.id)
     }

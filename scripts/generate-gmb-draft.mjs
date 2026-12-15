@@ -181,7 +181,7 @@ function main() {
   try {
     let publicationRecordLookup = null
     if (postType === 'blog_summary') {
-      const stateDir = resolveStateDir()
+      const stateDir = resolveStateDir(process.env, { readOnly: dryRun }) // dry-runは既存state dirの権限を変えない
       publicationRecordLookup = (slug) => findPublicationRecord(stateDir, slug)
     }
     const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun, locationRef, month, publicationRecordLookup })

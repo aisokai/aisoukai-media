@@ -284,8 +284,9 @@ test('Human承認: 下書きが固定内容と異なれば承認拒否。承認�
 
 test('読み戻しCLI: gmb_readback_live OFF では実API(認証情報)に到達せず、--dry-runもAPI取得なし', () => {
   const state = newState()
+  const queue = mkdtempSync(join(tmpdir(), 'gmb-cli-q-')) // 既定queueを読まないよう一時queueへ隔離（P2-19）
   for (const args of [[], ['--dry-run']]) {
-    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'gmb-readback.mjs'), ...args], { env: { PATH: process.env.PATH, GMB_STATE_DIR: state }, encoding: 'utf8' })
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'gmb-readback.mjs'), ...args], { env: { PATH: process.env.PATH, GMB_STATE_DIR: state, GMB_MEDIA_QUEUE_DIR: queue, GMB_MEDIA_LOG_PATH: join(queue, 'l.jsonl') }, encoding: 'utf8' })
     assert.equal(r.status, 0, r.stderr)
     assert.match(r.stdout, /OFF|dry-run/)
     assert.ok(!/認証情報|Keychain|トークン/.test(r.stdout + r.stderr))
@@ -376,6 +377,31 @@ test('受付直後にjob保存前で中断した approved job を、イベント
   await runReadbackPass({ stateDir: state, client, now: Date.now() + 2 * 60_000 })
   reconcileScheduledJobs({ stateDir: state, dir: a.dir, logPath: a.logPath })
   assert.equal(listJobs({ dir: a.dir })[0].status, 'executed')
+})
+
+test('P2-19: 読み戻しCLIは指定した一時queueだけを読む（既定queueの破損JSONに影響されない）', () => {
+  const state = newState(); const queue = mkdtempSync(join(tmpdir(), 'gmb-cli-q-'))
+  writeFileSync(join(queue, 'mj-broken.json'), '{ broken')
+  const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'gmb-readback.mjs'), '--dry-run'], { env: { PATH: process.env.PATH, GMB_STATE_DIR: state, GMB_MEDIA_QUEUE_DIR: queue }, encoding: 'utf8' })
+  assert.notEqual(r.status, 0, '指定queue内の破損は読まれて失敗する＝指定queueが使われている')
+  const ok = spawnSync(process.execPath, [join(ROOT, 'scripts', 'gmb-readback.mjs'), '--dry-run'], { env: { PATH: process.env.PATH, GMB_STATE_DIR: state, GMB_MEDIA_QUEUE_DIR: mkdtempSync(join(tmpdir(), 'gmb-cli-q-')) }, encoding: 'utf8' })
+  assert.equal(ok.status, 0, ok.stderr)
+})
+
+test('P2-23: 認証異常でdenied保存後・job更新前に中断しても、復旧時にAUTH_ERRORを尊重しSEND_OUTCOME_UNKNOWNにしない（再POSTなし）', async () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  const client = fakeClient({ create: () => { throw Object.assign(new Error('x'), { notSent: true }) } })
+  const a = await setup(p, { state, client })
+  await assert.rejects(a.run())
+  assert.equal(readEvent(state, p.source_event_key).state, 'denied')
+  const j = listJobs({ dir: a.dir })[0]
+  writeFileSync(join(a.dir, `${j.id}.json`), `${JSON.stringify({ ...j, status: 'approved', error: null })}\n`) // job更新前の中断を模擬
+  const calls = client.calls.create
+  assert.equal(reconcileScheduledJobs({ stateDir: state, dir: a.dir, logPath: a.logPath }).length, 1)
+  const after = listJobs({ dir: a.dir })[0]
+  assert.equal(after.status, 'failed')
+  assert.equal(after.error.stop_code, 'AUTH_ERROR')
+  assert.equal(client.calls.create, calls, '復旧は再POSTしない')
 })
 
 test('先行する別理由の停止があっても、認証異常後は読み戻しのAPI取得を再試行しない', async () => {

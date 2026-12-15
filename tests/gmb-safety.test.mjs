@@ -3,7 +3,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import matter from 'gray-matter'
@@ -370,7 +371,9 @@ test('dry-run相当の検証でも、使用済みイベントは重複として�
 })
 
 test('names配下の個別ファイルがリンクなら、読み出し・期限切れ処理・保存のいずれもリンク先に触れない', () => {
-  const state = newState(); const target = join(ROOT, 'tmp', 'link-victim.json'); mkdirSync(join(ROOT, 'tmp'), { recursive: true })
+  // P2-21: 固定パスを使わず、一意な一時ディレクトリ配下にリンク先を作る（既存ファイルを上書きしない）
+  const state = newState(); mkdirSync(join(ROOT, 'tmp'), { recursive: true })
+  const target = join(mkdtempSync(join(ROOT, 'tmp', 'link-victim-')), 'victim.json')
   const victim = JSON.stringify({ post_name: 'victim', retain_until: '2000-01-01T00:00:00.000Z' }); writeFileSync(target, victim)
   const names = stateSub(state, 'names')
   symlinkSync(target, join(names, `${createHash('sha256').update('kx').digest('hex')}.json`))
@@ -391,4 +394,32 @@ test('P1-04/P2-20/P2-04: 公開記録の内部slug不一致・不正slug・旧�
   writeFileSync(join(st2, 'GMB_STOP'), JSON.stringify({ code: 'AUTH_ERROR' }))
   assert.equal(hasStopCode(st2, 'AUTH_ERROR'), true)
   assert.equal(hasStopCode(st2, 'POST_REJECTED'), false)
+})
+
+test('P2-09: review-evidence.jsonl がrepo内ファイルへのsymlinkなら、追記を拒否しリンク先は変わらない・読みは異常扱い', () => {
+  mkdirSync(join(ROOT, 'tmp'), { recursive: true })
+  const target = join(mkdtempSync(join(ROOT, 'tmp', 'ev-victim-')), 'victim.txt'); writeFileSync(target, 'original\n')
+  const state = newState(); const p = payloadFor()
+  symlinkSync(target, join(state, 'review-evidence.jsonl'))
+  assert.throws(() => reviewed(state, p))
+  assert.equal(readFileSync(target, 'utf8'), 'original\n', 'リンク先へ追記されない')
+  assert.equal(readEvidenceLog(state).intact, false)
+  assert.ok(codes(verify(state, p)).includes('EVIDENCE_ANOMALY'))
+})
+
+test('P2-22: dry-run(readOnly)は既存0755のstate dirの権限を変えない。通常は従来どおり0700にする', () => {
+  const d = mkdtempSync(join(tmpdir(), 'gmb-perm-')); chmodSync(d, 0o755)
+  assertStateDir(d, { readOnly: true })
+  assert.equal(statSync(d).mode & 0o777, 0o755)
+  assertStateDir(d)
+  assert.equal(statSync(d).mode & 0o777, 0o700)
+})
+
+test('P2-22: generate-gmb-draft --dry-run (blog_summary) は既存0755のstate dirを0700に変更しない', () => {
+  const d = mkdtempSync(join(tmpdir(), 'gmb-perm-cli-')); chmodSync(d, 0o755)
+  const run = (extra) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'generate-gmb-draft.mjs'), '--type', 'blog_summary', '--post', 'no-such-post-p222', ...extra], { env: { PATH: process.env.PATH, GMB_STATE_DIR: d }, encoding: 'utf8' })
+  run(['--dry-run'])
+  assert.equal(statSync(d).mode & 0o777, 0o755)
+  run([])
+  assert.equal(statSync(d).mode & 0o777, 0o700)
 })

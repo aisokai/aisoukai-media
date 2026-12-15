@@ -9,10 +9,16 @@ import { runReadbackPass } from './lib/gmb-safety/readback.mjs'
 import { resolveStateDir } from './lib/gmb-safety/state-dir.mjs'
 import { loadGateConfig } from './lib/media-queue.mjs'
 
+// テスト隔離用: queue/ログの置き場を環境変数で差し替え可能（未設定なら従来どおり既定のqueue）
+const queueOpts = () => ({
+  ...(process.env.GMB_MEDIA_QUEUE_DIR ? { dir: process.env.GMB_MEDIA_QUEUE_DIR } : {}),
+  ...(process.env.GMB_MEDIA_LOG_PATH ? { logPath: process.env.GMB_MEDIA_LOG_PATH } : {}),
+})
+
 async function main() {
   const stateDir = resolveStateDir()
   const dryRun = process.argv.includes('--dry-run')
-  const recovered = reconcileScheduledJobs({ stateDir })
+  const recovered = reconcileScheduledJobs({ stateDir, ...queueOpts() })
   redactExpiredPostNames(stateDir)
   if (recovered.length) console.log(`復旧: 終端状態のjobを反映 (${recovered.length}件)`)
   const pending = listEvents(stateDir, 'accepted_readback_pending')
@@ -23,7 +29,7 @@ async function main() {
   }
   const results = await runReadbackPass({
     stateDir, client: defaultGmbClient(),
-    onSettled: (record, outcome) => settleJobFromReadback({ eventRecord: record, outcome }),
+    onSettled: (record, outcome) => settleJobFromReadback({ eventRecord: record, outcome, ...queueOpts() }),
   })
   for (const r of results) console.log(`${r.result}`)
   if (results.length === 0) console.log('読み戻し対象なし')

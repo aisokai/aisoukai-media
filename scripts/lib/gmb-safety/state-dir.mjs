@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url'
 const REPO_ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'))
 const inside = (p) => p === REPO_ROOT || p.startsWith(REPO_ROOT + sep)
 
-export function resolveStateDir(env = process.env) {
+export function resolveStateDir(env = process.env, opts = {}) {
   const dir = env.GMB_STATE_DIR
   if (!dir) throw new Error('GMB_STATE_DIR が未設定です（repo外の限定領域を指定してください）。送信は停止します')
-  return assertStateDir(dir)
+  return assertStateDir(dir, opts)
 }
 
-export function assertStateDir(dir) {
+// readOnly(dry-run): 既存ディレクトリの権限は変更せず、権限検査も行わない（読み取りのみに使う）。通常実行は従来どおり0700を強制
+export function assertStateDir(dir, { readOnly = false } = {}) {
   const abs = resolve(dir)
   // 作成前: 既存の最も近い祖先の実体パスで境界判定（symlink経由のrepo内部指定を作成前に拒否）
   let probe = abs
@@ -21,6 +22,7 @@ export function assertStateDir(dir) {
   mkdirSync(abs, { recursive: true, mode: 0o700 })
   const real = realpathSync(abs)
   if (inside(real)) throw new Error('state dir の実体が repo 内です')
+  if (readOnly) return real
   chmodSync(real, 0o700) // 失敗は例外のまま停止
   if ((statSync(real).mode & 0o077) !== 0) throw new Error('state dir の権限が制限されていません (0700 が必要)')
   return real

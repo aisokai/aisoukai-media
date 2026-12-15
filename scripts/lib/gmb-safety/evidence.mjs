@@ -2,7 +2,7 @@
 // 証拠はrepo外の state dir に JSONL（ハッシュ連鎖）で保存する。生成者と同一主体のレビューは記録自体を拒否する。
 
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const REQUIRED_CHECKS = Object.freeze(['medical_ad', 'fact', 'personal_info', 'duplicate', 'length', 'url'])
@@ -30,8 +30,14 @@ export function payloadHash(p) {
 function evidencePath(stateDir) { return join(stateDir, EVIDENCE_FILE) }
 const entryHash = (body, prev) => createHash('sha256').update(`${prev}\n${JSON.stringify(body)}`).digest('hex')
 
+// 証拠ファイル自体がリンク（特にrepo内ファイルへのsymlink）なら、読みも書きも拒否する（fail closed）
+function isLink(path) {
+  try { return lstatSync(path).isSymbolicLink() } catch (err) { if (err.code === 'ENOENT') return false; throw err }
+}
+
 export function readEvidenceLog(stateDir) {
   const path = evidencePath(stateDir)
+  if (isLink(path)) return { records: [], intact: false }
   if (!existsSync(path)) return { records: [], intact: true }
   const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean)
   const records = []
@@ -85,7 +91,9 @@ export function appendReviewEvidence(stateDir, input, { safety } = {}) {
     prev_hash: prev,
   }
   const rec = { ...body, entry_hash: entryHash(body, prev) }
-  appendFileSync(evidencePath(stateDir), `${JSON.stringify(rec)}\n`, { flag: 'a' })
+  // O_NOFOLLOW: 検査後にリンクへ差し替えられてもリンク先へは追記しない
+  const fd = openSync(evidencePath(stateDir), fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600)
+  try { writeSync(fd, `${JSON.stringify(rec)}\n`) } finally { closeSync(fd) }
   return rec
 }
 
