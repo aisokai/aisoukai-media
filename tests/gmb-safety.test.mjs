@@ -18,9 +18,9 @@ import {
 import { verifySendConditions } from '../scripts/lib/gmb-safety/guard.mjs'
 import { classifyReadback, runReadbackPass } from '../scripts/lib/gmb-safety/readback.mjs'
 import { assertStateDir, stateSub } from '../scripts/lib/gmb-safety/state-dir.mjs'
-import { contentVersionOf, defaultPublicationCheck, recordPublicationConfirmation } from '../scripts/lib/gmb-safety/publication.mjs'
+import { contentVersionOf, defaultPublicationCheck, findPublicationRecord, recordPublicationConfirmation } from '../scripts/lib/gmb-safety/publication.mjs'
 import { assertApprovalBinding } from '../scripts/lib/gmb-safety/binding.mjs'
-import { isGmbStopped } from '../scripts/lib/gmb-safety/stop.mjs'
+import { hasStopCode, isGmbStopped } from '../scripts/lib/gmb-safety/stop.mjs'
 import { validateGmbUrl } from '../scripts/lib/gmb-safety/url.mjs'
 import {
   GEN, HOST, ON, PUB_OK, PASS_CHECKS, REV, SAFETY, bindingOf, cfg, makeJob, monthlyPayload, newState, payloadFor, reviewed, writePost,
@@ -89,11 +89,11 @@ test('下書き生成: 既存の正規公開判定を共用（未承認/draft/ar
   writePost(dir, 'future', { date: '2027-12-01', publish_at: '2027-12-01' })
   const stale = writePost(dir, 'stale'); writeFileSync(join(dir, 'stale.md'), readFileSync(join(dir, 'stale.md'), 'utf8').replace('本文です。', '承認後に改変した本文です。'))
   assert.ok(stale)
-  const lookup = (slug) => { const parsed = matter(readFileSync(join(dir, `${slug}.md`), 'utf8')); return { content_version: contentVersionOf(parsed.data, parsed.content), host: HOST } }
+  const lookup = (slug) => { const parsed = matter(readFileSync(join(dir, `${slug}.md`), 'utf8')); return { slug, content_version: contentVersionOf(parsed.data, parsed.content), host: HOST } }
   const gen = (post, extra = {}) => buildGmbDraft({ postType: 'blog_summary', postFile: post, locationRef: 'loc-dummy-1', safety: SAFETY, postsDir: dir, today: '2026-12-15', publicationRecordLookup: lookup, ...extra })
   for (const n of ['unrev', 'draftst', 'archived', 'rejected', 'future', 'stale']) assert.throws(() => gen(n), /公開確定していません/, n)
   assert.throws(() => gen('ok', { publicationRecordLookup: () => null }), /公開確定記録/, '本番反映の記録がなければ生成しない')
-  assert.throws(() => gen('ok', { publicationRecordLookup: () => ({ content_version: 'x', host: HOST }) }), /公開確定記録/)
+  assert.throws(() => gen('ok', { publicationRecordLookup: () => ({ slug: 'ok', content_version: 'x', host: HOST }) }), /公開確定記録/)
   const d = gen('ok')
   assert.equal(d.ctaUrl, `https://${HOST}/blog/ok`)
   assert.equal(d.sourceEventKey, 'gmb|loc-dummy-1|blog|ok|first-publish', '記事ごとに初回公開イベントは1つ（任意IDで複製できない）')
@@ -379,4 +379,16 @@ test('names配下の個別ファイルがリンクなら、読み出し・期限
   redactPostName(state, 'kx')
   assert.throws(() => putPostName(state, 'kx', 'n'), /通常ファイル|EEXIST/)
   assert.equal(readFileSync(target, 'utf8'), victim, 'リンク先(repo内)は変更されない')
+})
+
+test('P1-04/P2-20/P2-04: 公開記録の内部slug不一致・不正slug・旧形式停止ファイルの理由コード', () => {
+  const st = mkdtempSync(join(tmpdir(), 'st-'))
+  assert.throws(() => recordPublicationConfirmation(st, { slug: '../x', contentVersion: 'v', host: HOST, confirmedBy: 'dummy' }), /slug/)
+  recordPublicationConfirmation(st, { slug: 'a-post', contentVersion: 'v', host: HOST, confirmedBy: 'dummy' })
+  assert.equal(findPublicationRecord(st, '../a-post'), null)
+  assert.equal(findPublicationRecord(st, 'a-post').slug, 'a-post')
+  const st2 = mkdtempSync(join(tmpdir(), 'st-'))
+  writeFileSync(join(st2, 'GMB_STOP'), JSON.stringify({ code: 'AUTH_ERROR' }))
+  assert.equal(hasStopCode(st2, 'AUTH_ERROR'), true)
+  assert.equal(hasStopCode(st2, 'POST_REJECTED'), false)
 })

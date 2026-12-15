@@ -35,4 +35,8 @@ export function triggerGmbStop(stateDir, code) {
   return safe
 }
 
-export const hasStopCode = (stateDir, code) => existsSync(`${stopPath(stateDir)}.${code}`)
+export function hasStopCode(stateDir, code) {
+  if (existsSync(`${stopPath(stateDir)}.${code}`)) return true
+  // 旧形式(理由別ファイルなし)の主停止ファイルに書かれた理由コードも認める
+  try { return JSON.parse(readFileSync(stopPath(stateDir), 'utf8')).code === code } catch { return false }
+}

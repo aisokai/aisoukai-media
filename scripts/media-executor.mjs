@@ -71,20 +71,23 @@ export async function runExecutor({
   apply = false, config = loadGateConfig(), client = null, dir, logPath,
   stateDir = null, safety, safetyLoader = null, configLoader = null, notify = null, publicationCheck = undefined,
 } = {}) {
+  // 保持期限を過ぎた投稿名の無効化は、設定・停止の状態に関わらず最初に行う（設定欠落・緊急停止の長期化で期限切れの値を残さない）
+  if (stateDir && apply) redactExpiredPostNames(stateDir)
   if (!config) {
     return { executed: [], skipped: 'gate config なし (全てhuman_gate扱い)' }
   }
   const loader = configLoader ?? (() => config)
-  // 保持期限を過ぎた投稿名の無効化は、緊急停止中でも必ず先に行う（停止の長期化で期限切れの値を残さない）
-  if (stateDir && apply) redactExpiredPostNames(stateDir)
   const preStop = isGmbStopped({ config, stateDir })
   if (preStop.stopped) return { executed: [], skipped: `GMB緊急停止中 (${preStop.reason})` }
   // 前回の未解決（送信中のまま・照合待ち・公開未確認）が残っていれば、解決するまで後続の自動送信を禁止する
-  if (stateDir && apply) {
-    reconcileScheduledJobs({ stateDir, dir, logPath }) // 終端なのにscheduledのまま残ったjobを復旧
-    markInterruptedSends(stateDir, { olderThanMs: 5 * 60_000 })
+  if (stateDir) {
+    // dry-runでも未解決の確認は行う（読み取りのみ）。状態更新・停止記録・job復旧は実行モードに限る
+    if (apply) {
+      reconcileScheduledJobs({ stateDir, dir, logPath }) // 終端なのにscheduledのまま残ったjobを復旧
+      markInterruptedSends(stateDir, { olderThanMs: 5 * 60_000 })
+    }
     if (listEvents(stateDir).some((r) => ['reconcile_required', 'unconfirmed'].includes(r.state))) {
-      triggerGmbStop(stateDir, 'SEND_OUTCOME_UNKNOWN')
+      if (apply) triggerGmbStop(stateDir, 'SEND_OUTCOME_UNKNOWN')
       return { executed: [], skipped: 'GMB未解決の送信記録あり（照合待ち/公開未確認）。先生の確認まで停止' }
     }
     if (listEvents(stateDir, 'sending').length > 0) return { executed: [], skipped: 'GMB送信中の記録あり。解決まで実行しません' }

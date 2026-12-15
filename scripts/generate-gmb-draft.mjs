@@ -19,7 +19,7 @@ import { loadSafetyConfig } from './lib/gmb-safety/guard.mjs'
 import { buildArticleUrl, checkBodyUrls, validateGmbUrl } from './lib/gmb-safety/url.mjs'
 import { buildEventKey } from './lib/gmb-safety/event-store.mjs'
 import { getPostPublicationStatus } from './lib/post-publication-status.mjs'
-import { contentVersionOf, findPublicationRecord } from './lib/gmb-safety/publication.mjs'
+import { contentVersionOf, findPublicationRecord, verifyPublicationRecord } from './lib/gmb-safety/publication.mjs'
 import { resolveStateDir } from './lib/gmb-safety/state-dir.mjs'
 import { dotted, payloadHash } from './lib/gmb-safety/evidence.mjs'
 
@@ -79,9 +79,8 @@ export function buildGmbDraft({
     sourceContentVersion = contentVersionOf(data, content)
     // 公開可能(ローカル判定)だけでは足りない: 本番反映済みを示す公開確定記録(slug・内容版・公開先)が必要
     const rec = publicationRecordLookup ? publicationRecordLookup(slug) : null
-    if (!rec || rec.content_version !== sourceContentVersion || !(safety?.approved_hosts ?? []).includes(rec.host)) {
-      throw new Error('公開確定記録がない、または記事の版・公開先と一致しないため、ブログ連動投稿は生成できません')
-    }
+    const pv = verifyPublicationRecord(rec, { slug, contentVersion: sourceContentVersion, ctaUrl, approvedHosts: safety?.approved_hosts })
+    if (!pv.ok) throw new Error(`公開確定記録が条件を満たさないため、ブログ連動投稿は生成できません (${pv.reason})`)
     title = redactSecrets(String(data.title ?? ''))
     body = redactSecrets(String(data.excerpt ?? ''))
   }
