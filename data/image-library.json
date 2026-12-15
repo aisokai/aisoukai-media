@@ -4255,6 +4255,42 @@
         "request_id": "req_1e79c7e7e88843d7b03f54111e9c6e23",
         "visual_review_id": "chatcmpl-EunQK0FnxaazM3Ft03IpNuMRqsIlS"
       }
+    },
+    {
+      "id": "generated-36c86ec74f375061468b85ff6095871bbff9d73ed7ed9d39f43ca87ca5c68f9a",
+      "category": "general",
+      "title": "口の中に治りにくい傷や白い変化があるとき：歯科で相談する目安",
+      "format": "png",
+      "sha256": "36c86ec74f375061468b85ff6095871bbff9d73ed7ed9d39f43ca87ca5c68f9a",
+      "source_filename": "36c86ec74f375061468b85ff6095871bbff9d73ed7ed9d39f43ca87ca5c68f9a.png",
+      "usage_status": "active",
+      "created_at": "2026-12-15T23:35:46.497Z",
+      "updated_at": "2026-12-15T23:35:46.497Z",
+      "width": 1536,
+      "height": 1024,
+      "path": "/images/library/generated/36c86ec74f375061468b85ff6095871bbff9d73ed7ed9d39f43ca87ca5c68f9a.png",
+      "alt": "口の中に治りにくい傷や白い変化があるとき：歯科で相談する目安を説明するイラスト",
+      "content_sha256": "36c86ec74f375061468b85ff6095871bbff9d73ed7ed9d39f43ca87ca5c68f9a",
+      "git_blob": "66b9efe93c024aa9a21cc82054e38de87ac9d376",
+      "license_status": "approved",
+      "license_source": "https://openai.com/policies/services-agreement/",
+      "license_note": "既存アカウントでこのブログ用に生成。先生による生成・利用の許諾に基づく利用。出力の独占性・著作権成立・法的審査を保証するものではない。",
+      "topic_assignment": {
+        "topic_id": "MONTHLY-202612TOPIC007",
+        "title": "口の中に治りにくい傷や白い変化があるとき：歯科で相談する目安",
+        "status": "visually_matched",
+        "evidence": "openai:chatcmpl-EvWLcHrHjMIqi6WhHeMot648RPIli:36c86ec74f375061468b85ff6095871bbff9d73ed7ed9d39f43ca87ca5c68f9a"
+      },
+      "generation_provenance": {
+        "topic_version": "0d348718ccfa0c29cf223e52c3546664743520f8da1425dfe19159931626c072",
+        "content_sha256": "36c86ec74f375061468b85ff6095871bbff9d73ed7ed9d39f43ca87ca5c68f9a",
+        "model": "gpt-image-2.5-sunburst",
+        "operation": "teacher-approved-blog-images-2026-10-07",
+        "usage_evidence": "teacher_20261007_automatic_generation_with_teacher_theme_adoption",
+        "created_at": "2026-12-15T23:35:46.497Z",
+        "request_id": "req_43f4dafb01bc47e1a768bf0d722af68b",
+        "visual_review_id": "chatcmpl-EvWLcHrHjMIqi6WhHeMot648RPIli"
+      }
     }
   ]
 }
