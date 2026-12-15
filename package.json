@@ -92,7 +92,7 @@
     "media:sns:list": "node scripts/list-sns-pending-review.mjs",
     "media:gmb:draft": "node scripts/generate-gmb-draft.mjs",
     "media:gmb:validate": "node scripts/validate-gmb-drafts.mjs",
-    "test:gmb-safety": "sh -c 'sandbox-exec -p \"(version 1) (allow default) (deny network*)\" node --test tests/gmb-safety.test.mjs tests/gmb-safety.integration.mjs'",
+    "test:gmb-safety": "sh -c 'sandbox-exec -p \"(version 1) (allow default) (deny network*)\" node --test tests/gmb-safety.test.mjs tests/gmb-safety.integration.mjs tests/gmb-first-post.e2e.mjs'",
     "media:gmb:reviews:dry-run": "node scripts/gmb-review-watcher.mjs --no-write",
     "media:gmb:reviews:check": "node scripts/gmb-review-watcher.mjs",
     "media:gmb:reviews:validate": "node scripts/validate-gmb-reviews.mjs",

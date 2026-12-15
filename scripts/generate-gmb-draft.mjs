@@ -22,6 +22,7 @@ import { getPostPublicationStatus } from './lib/post-publication-status.mjs'
 import { contentVersionOf, findPublicationRecord, verifyPublicationRecord } from './lib/gmb-safety/publication.mjs'
 import { resolveStateDir } from './lib/gmb-safety/state-dir.mjs'
 import { dotted, payloadHash } from './lib/gmb-safety/evidence.mjs'
+import { resolveApprovedPost } from './lib/gmb-safety/approved-posts.mjs'
 
 export const GMB_DRAFTS_DIR = join(ROOT, 'content', 'gmb-drafts')
 const POSTS_DIR = join(ROOT, 'content', 'posts')
@@ -55,6 +56,7 @@ export function assertPostPublished(data, { today = getTodayJst(), content = '',
 export function buildGmbDraft({
   postType, inputText, postFile = null, locationRef = null, month = null,
   safety = loadSafetyConfig(), postsDir = POSTS_DIR, today = getTodayJst(), publicationRecordLookup = null,
+  approvedPostId = null, approvedPosts,
 }) {
   if (!(postType in GMB_POST_TYPES)) {
     throw new Error(`post_type が固定enum外です: "${postType}"`)
@@ -87,11 +89,21 @@ export function buildGmbDraft({
   if (postType === 'monthly_notice' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '')) {
     throw new Error('monthly_notice には --month YYYY-MM が必要です')
   }
+  // 承認済み固定文面: 月頭お知らせのみ。文面は承認時のまま（テンプレートで加工しない）。リンクは承認済みslugから共通の生成口で作る
+  let approvedText = null
+  if (approvedPostId) {
+    if (postType !== 'monthly_notice') throw new Error('承認済み固定文面は monthly_notice のみ対応です')
+    const approved = resolveApprovedPost({ id: approvedPostId, postKind: postType, month, today, ...(approvedPosts !== undefined ? { approvedPosts } : {}) })
+    approvedText = approved.text
+    ctaUrl = buildArticleUrl({ slug: approved.cta_slug, canonicalHost: safety?.canonical_host, approvedHosts: safety?.approved_hosts })
+    body = approvedText
+  }
   if (!body) throw new Error('--input (または記事のexcerpt) が空です')
 
-  const draftText = redactSecrets(postType === 'blog_summary'
+  const draftText = redactSecrets(approvedText ?? (postType === 'blog_summary'
     ? TEMPLATES.blog_summary(body, { title, url: ctaUrl })
-    : postType === 'monthly_notice' ? TEMPLATES.monthly_notice(body, { month }) : TEMPLATES[postType](body))
+    : postType === 'monthly_notice' ? TEMPLATES.monthly_notice(body, { month }) : TEMPLATES[postType](body)))
+  if (approvedText !== null && draftText !== approvedText) throw new Error('承認済み固定文面が加工されるため生成を停止しました')
 
   const warnings = detectMedicalAdWarnings(draftText)
   if (draftText.length > GMB_LIMIT) warnings.push(`文字数上限 (${GMB_LIMIT}) を超えています`)
@@ -115,14 +127,14 @@ export function buildGmbDraft({
   return { draftText, ctaUrl, warnings, locationRef, sourceEventKey, sourceContentVersion, payloadHash: payloadHash(payload) }
 }
 
-export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false, locationRef = null, month = null, publicationRecordLookup = null }) {
-  const { draftText, ctaUrl, warnings, sourceEventKey, sourceContentVersion, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, month, publicationRecordLookup })
+export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false, locationRef = null, month = null, publicationRecordLookup = null, approvedPostId = null, safety, today }) {
+  const { draftText, ctaUrl, warnings, sourceEventKey, sourceContentVersion, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, month, publicationRecordLookup, approvedPostId, ...(safety !== undefined ? { safety } : {}), ...(today !== undefined ? { today } : {}) })
   const jobType = GMB_POST_TYPES[postType]
 
   let job = createJob({
     type: jobType,
     source: postFile ? 'blog' : 'manual',
-    sourceText: inputText ?? `blog_summary: ${postFile}`,
+    sourceText: inputText ?? (approvedPostId ? `approved:${approvedPostId}` : `blog_summary: ${postFile}`),
     targetChannels: ['gmb'],
     riskLevel: postType === 'campaign' ? 'medium' : 'low',
   })
@@ -173,9 +185,10 @@ function main() {
   const postFile = getArg('post')
   const locationRef = getArg('location') ?? null
   const month = getArg('month') ?? null
+  const approvedPostId = getArg('approved-id') ?? null
   const dryRun = process.argv.includes('--dry-run')
-  if (!postType || (!inputText && !postFile)) {
-    console.error('使い方: node scripts/generate-gmb-draft.mjs --type <update|emergency_notice|schedule_change|campaign|blog_summary|monthly_notice|oral_care_tip> (--input "本文" | --post <slug>) [--location <拠点内部参照>] [--month YYYY-MM] [--dry-run]')
+  if (!postType || (!inputText && !postFile && !approvedPostId)) {
+    console.error('使い方: node scripts/generate-gmb-draft.mjs --type <update|emergency_notice|schedule_change|campaign|blog_summary|monthly_notice|oral_care_tip> (--input "本文" | --post <slug>) [--location <拠点内部参照>] [--month YYYY-MM] [--approved-id <承認済み固定文面ID>] [--dry-run]')
     process.exit(1)
   }
   try {
@@ -184,7 +197,7 @@ function main() {
       const stateDir = resolveStateDir(process.env, { readOnly: dryRun }) // dry-runは既存state dirの権限を変えない
       publicationRecordLookup = (slug) => findPublicationRecord(stateDir, slug)
     }
-    const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun, locationRef, month, publicationRecordLookup })
+    const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun, locationRef, month, publicationRecordLookup, approvedPostId })
     console.log(`✅ GMB投稿下書きを生成しました (${dryRun ? 'dry-run・保存なし' : '保存済み'})`)
     console.log(`   job: ${job.id} [${job.status}] gate=${job.gate_policy}`)
     for (const warning of draft.warnings) console.warn(`   ⚠ ${warning}`)
