@@ -18,6 +18,7 @@ import {
 import { classifyNoticeType, generateEmergencyNotice } from '../generate-emergency-notice.mjs'
 import { generateGmbDraft } from '../generate-gmb-draft.mjs'
 import { buildStatusSummary } from '../media-status.mjs'
+import { assertApprovalBinding } from './gmb-safety/binding.mjs'
 import { POST_TYPE_LABELS, createManualPostRequest } from './manual-post.mjs'
 
 // 受付可能コマンドの固定allowlist。これ以外は変換しない。
@@ -67,6 +68,7 @@ export function approveMediaJob({ id, by, dir, logPath }) {
   if (!APPROVABLE_STATUSES.includes(job.status)) {
     throw new Error(`status が承認可能ではありません: ${job.status} (対象: ${APPROVABLE_STATUSES.join(' / ')})`)
   }
+  assertApprovalBinding(job) // GMB投稿: 承認の瞬間の下書きが固定内容と一致すること
   const updated = transitionJob(job, 'approved', {
     approved_by: `human:${by}`,
     approved_at: getJstTimestamp(),

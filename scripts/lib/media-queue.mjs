@@ -30,6 +30,8 @@ export const JOB_TYPES = Object.freeze([
   'blog_article',
   'sns_repurpose',
   'gmb_update',
+  'gmb_blog_summary',
+  'gmb_monthly_notice',
   'gmb_emergency_notice',
   'gmb_campaign',
   'temporary_closure_notice',
@@ -213,6 +215,21 @@ export function isSnsSuspendTarget(type, channel) {
   return SNS_SUSPEND_TYPES.includes(type) && SNS_SUSPEND_CHANNELS.includes(channel)
 }
 
+// ── GMB専用緊急停止 (gmb_emergency_stop) ───────────────────────────────
+// flags.gmb_emergency_stop が true の間、GMB宛の自動送信系 type を human_gate に倒す（締める方向のみ）。
+export const GMB_STOP_TYPES = Object.freeze([
+  'gmb_update', 'gmb_blog_summary', 'gmb_monthly_notice', 'gmb_emergency_notice',
+  'temporary_closure_notice', 'schedule_change_notice',
+])
+
+export function isGmbAutoStopped(config) {
+  return config?.flags?.gmb_emergency_stop === true
+}
+
+export function isGmbStopTarget(type, channel) {
+  return channel === 'gmb' && GMB_STOP_TYPES.includes(type)
+}
+
 // type × channel × risk_level → gate_policy。
 // 安全側ルール:
 //   - config なし → human_gate
@@ -238,6 +255,13 @@ export function resolveGatePolicy({ type, channel, riskLevel = 'low', config = l
   ) {
     policy = 'human_gate'
   }
+  if (
+    isGmbAutoStopped(config) &&
+    isGmbStopTarget(type, channel) &&
+    GATE_SEVERITY[policy] < GATE_SEVERITY.human_gate
+  ) {
+    policy = 'human_gate'
+  }
   return policy
 }
 
@@ -250,6 +274,14 @@ export function effectiveGatePolicy({ type, channel, policy, variant = null, con
   if (
     isSnsAutoSuspended(config) &&
     isSnsSuspendTarget(type, channel) &&
+    GATE_POLICIES.includes(policy) &&
+    GATE_SEVERITY[policy] < GATE_SEVERITY.human_gate
+  ) {
+    return 'human_gate'
+  }
+  if (
+    isGmbAutoStopped(config) &&
+    isGmbStopTarget(type, channel) &&
     GATE_POLICIES.includes(policy) &&
     GATE_SEVERITY[policy] < GATE_SEVERITY.human_gate
   ) {
@@ -390,11 +422,15 @@ export function jobPath(id, dir = MEDIA_QUEUE_DIR) {
 }
 
 // 保存。既存fileがある場合は immutable フィールドの変更を拒否する。
-export function saveJob(job, { dir = MEDIA_QUEUE_DIR, logPath = MEDIA_LOG_PATH } = {}) {
+export function saveJob(job, { dir = MEDIA_QUEUE_DIR, logPath = MEDIA_LOG_PATH, expectPrevStatus = null } = {}) {
   mkdirSync(dir, { recursive: true })
   const path = jobPath(job.id, dir)
   if (existsSync(path)) {
     const existing = JSON.parse(readFileSync(path, 'utf8'))
+    // 条件付き更新: 読み取り後に別主体が状態を変えていたら上書きしない（差し戻しの取りこぼし防止）
+    if (expectPrevStatus && existing.status !== expectPrevStatus) {
+      throw new Error(`状態が変更されています: ${existing.status} (期待: ${expectPrevStatus})`)
+    }
     for (const key of Object.keys(existing)) {
       if (MUTABLE_FIELDS.includes(key)) continue
       if (JSON.stringify(existing[key]) !== JSON.stringify(job[key])) {

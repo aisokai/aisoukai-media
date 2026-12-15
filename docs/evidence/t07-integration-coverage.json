@@ -19,6 +19,7 @@
     {"integrationFile":"tests/sns-notify.integration.mjs","reason":"notification CLI graph","runStatus":"not_run","humanGateRequired":true,"coverageStatus":"unproven","coverage":[]},
     {"integrationFile":"tests/telegram-instruction.integration.mjs","reason":"dynamic command adapter","runStatus":"not_run","humanGateRequired":true,"coverageStatus":"verified","coverage":[{"normalTestFile":"tests/telegram-test-safety.test.mjs","testId":"T07-HARD-DISABLE","sourceSha256":"250e89bb1d14113114fb3b5e11f4dd4fe3ceef9bd048e7564bd70c2acc66a9bc","contract":"forged argv and env cannot unlock the tombstone"}]},
     {"integrationFile":"tests/telegram-media-commands.integration.mjs","reason":"dynamic command adapter","runStatus":"not_run","humanGateRequired":true,"coverageStatus":"unproven","coverage":[]},
-    {"integrationFile":"tests/theme-blog-flow.integration.mjs","reason":"notification request adapter","runStatus":"not_run","humanGateRequired":true,"coverageStatus":"unproven","coverage":[]}
+    {"integrationFile":"tests/theme-blog-flow.integration.mjs","reason":"notification request adapter","runStatus":"not_run","humanGateRequired":true,"coverageStatus":"unproven","coverage":[]},
+    {"integrationFile":"tests/gmb-safety.integration.mjs","reason":"applyJob/executor path reaches the real GMB client and notification modules; run only via npm run test:gmb-safety under sandbox-exec network denial with an injected fake client","runStatus":"not_run","humanGateRequired":false,"coverageStatus":"unproven","coverage":[]}
   ]
 }

@@ -38,8 +38,9 @@ async function sendTelegram(botToken, chatId, text) {
   return json
 }
 
-export function buildMediaPendingDigest() {
-  const pending = listJobs().filter((j) => ['review_pending', 'human_required'].includes(j.status))
+export function buildMediaPendingDigest({ dir } = {}) {
+  // 第1段階: GMB宛のjob(投稿種別すべて・返信を含む)は外部通知用digestに含めない（本文・種別・job IDを外部へ渡さない）
+  const pending = listJobs({ dir }).filter((j) => ['review_pending', 'human_required'].includes(j.status) && !j.target_channels?.includes('gmb'))
   if (pending.length === 0) return { count: 0, text: '📊 Media Queue: 承認待ちはありません' }
 
   const lines = pending.slice(0, 10).map((j) => {

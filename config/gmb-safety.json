@@ -1,0 +1,59 @@
+{
+  "comment": "GMB投稿の送信前検証設定（第1段階・ローカル開発）。canonical_host / approved_hosts / allowed_location_refs は先生が確認・設定するまで空のまま。空の間は全てのGMB投稿が送信前にブロックされる（fail closed）。これは方針改定『案』に基づく設定で、実運用許可ではない。 trusted_identities（生成者/レビュー者として認める実行主体 {identity,family,role}）も先生が設定するまで空で、空の間はレビュー証拠を記録も受理もできない。location_ref は config/gmb-location.json 側にも同じ値を先生が設定する（不一致なら送信しない）。 destination_fingerprints（拠点の内部参照→先生が確認した送信先account/locationのSHA-256指紋）も空のままで、空の間は送信しない。 2026-12-15 三谷承認により canonical_host / approved_hosts は aisoukai-media.vercel.app のみに設定済み。allowed_location_refs / trusted_identities / destination_fingerprints は実読取後にしか決まらないため空のまま（フェイルクローズ。推測しない）。 require_approved_post=true の間は、config/gmb-approved-posts.json の承認済み固定文面（期限内・文面とリンクが完全一致）だけが送信できる。承認範囲を広げる（月次テンプレート等）には先生が false にするか承認済み文面を追加する。",
+  "policy_version": "gmb-post-safety-draft-2026-12-15",
+  "language": "ja",
+  "max_chars": 1500,
+  "canonical_host": "aisoukai-media.vercel.app",
+  "approved_hosts": [
+    "aisoukai-media.vercel.app"
+  ],
+  "allowed_location_refs": [],
+  "trusted_identities": [],
+  "destination_fingerprints": {},
+  "allowed_post_kinds": [
+    "blog_summary",
+    "monthly_notice"
+  ],
+  "prohibited_content": [
+    "campaign",
+    "patient_identifiable",
+    "complaint",
+    "individual_consultation",
+    "emergency_notice",
+    "schedule_change",
+    "oral_care_tip",
+    "image_post",
+    "event",
+    "offer",
+    "recurring_post",
+    "review_reply_auto",
+    "auto_delete",
+    "auto_edit"
+  ],
+  "stop_conditions": [
+    "AUTH_ERROR",
+    "LOCATION_MISMATCH",
+    "DESTINATION_CHANGED",
+    "EVIDENCE_ANOMALY",
+    "SEND_OUTCOME_UNKNOWN",
+    "DENIED",
+    "URL_INVALID",
+    "DATE_MISMATCH"
+  ],
+  "reporting": {
+    "cadence": "monthly",
+    "primary_metrics": [
+      "CALL_CLICKS",
+      "WEBSITE_CLICKS",
+      "BUSINESS_DIRECTION_REQUESTS"
+    ],
+    "context_metrics": [
+      "impressions",
+      "search_keywords"
+    ],
+    "missing_value_policy": "missing_is_never_zero; zero only when the dated row exists and the value is omitted; no confirmed totals or growth rates when any value is missing",
+    "long_term_db": false,
+    "storage": "not_started_until_google_allowance_confirmed"
+  },
+  "require_approved_post": true
+}
