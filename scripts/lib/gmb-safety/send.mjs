@@ -27,9 +27,10 @@ function classifyFailure(err) {
 const CREATE_OK_STATES = Object.freeze(['PROCESSING', 'LIVE'])
 
 export async function sendGmbPost({
-  payload, client, stateDir, safety, configLoader, approvedBy = null, auto = false, binding = null,
+  payload, client, stateDir, safetyLoader, configLoader, approvedBy = null, auto = false, binding = null, publicationCheck = null,
 }) {
-  const check = () => verifySendConditions({ payload, config: configLoader(), safety, stateDir, auto, approvedBy, binding })
+  // 安全設定・gateフラグは検証のたびに再取得する（認証待ち中の取消しを反映）
+  const check = () => verifySendConditions({ payload, config: configLoader(), safety: safetyLoader(), stateDir, auto, approvedBy, binding, publicationCheck })
   // 1) 共通検証（失敗時は予約もしない）。重大異常は停止ファイルを作る
   const first = check()
   if (!first.ok) {
@@ -60,33 +61,36 @@ export async function sendGmbPost({
   let result
   try {
     await beforeSend() // 認証を伴わない偽/実クライアントでも最低1回は直前検証する
-    result = await client.createPost({ draftText: payload.draft_text, ctaUrl: payload.cta_url ?? null, locationRef: payload.location_ref, beforeSend })
+    result = await client.createPost({ draftText: payload.draft_text, ctaUrl: payload.cta_url ?? null, locationRef: payload.location_ref, destinationFingerprint: safetyLoader().destination_fingerprints?.[payload.location_ref] ?? null, beforeSend })
   } catch (err) {
     const { state, stopCode } = classifyFailure(err)
-    updateEvent(stateDir, key, 'sending', state, { note: stopCode })
-    // 単なる運用停止(flag OFF等)は後続全停止にしない。重大・不明・拒否のみ停止ファイルを作る
+    // 停止ファイルを先に作る（拒否記録だけ残って停止が失われる中断を防ぐ）。運用停止(flag OFF等)は後続全停止にしない
     if (!(err?.preflightBlocked && !err.stopCode)) triggerGmbStop(stateDir, stopCode)
+    updateEvent(stateDir, key, 'sending', state, { note: stopCode })
     throw new SendOutcomeError(`GMB投稿の送信結果: ${state} (${stopCode})。自動再送はしません`, { state, stopCode, cause: err })
   }
   if (!result?.post_name || typeof result.state !== 'string') {
-    updateEvent(stateDir, key, 'sending', 'unconfirmed', { note: 'create_response_missing_name' })
     triggerGmbStop(stateDir, 'READBACK_UNCONFIRMED')
+    updateEvent(stateDir, key, 'sending', 'unconfirmed', { note: 'create_response_missing_name' })
     throw new SendOutcomeError('作成応答に name/state がありません。公開未確認として停止します', { state: 'unconfirmed', stopCode: 'READBACK_UNCONFIRMED' })
   }
   if (!CREATE_OK_STATES.includes(result.state)) {
     const rejected = result.state === 'REJECTED'
-    updateEvent(stateDir, key, 'sending', rejected ? 'denied' : 'unconfirmed', { note: `create_state_${rejected ? 'rejected' : 'unexpected'}` })
     triggerGmbStop(stateDir, rejected ? 'POST_REJECTED' : 'READBACK_UNCONFIRMED')
+    updateEvent(stateDir, key, 'sending', rejected ? 'denied' : 'unconfirmed', { note: `create_state_${rejected ? 'rejected' : 'unexpected'}` })
     throw new SendOutcomeError(`作成応答の状態が想定外です (${rejected ? 'REJECTED' : 'unexpected'})`, { state: rejected ? 'denied' : 'unconfirmed', stopCode: rejected ? 'POST_REJECTED' : 'READBACK_UNCONFIRMED' })
   }
-  putPostName(stateDir, key, result.post_name) // 読み戻し用の最小限・期限つき・履歴とは別ファイル
-  const accepted = updateEvent(stateDir, key, 'sending', 'accepted_readback_pending', {
-    create_state: result.state, accepted_at: new Date().toISOString(), readback_attempt: 0,
-  })
-  if (!accepted.ok) {
-    // 作成は成功したが記録更新が競合した: 成否は確定していないため照合待ちとして停止
-    triggerGmbStop(stateDir, 'SEND_OUTCOME_UNKNOWN')
-    throw new SendOutcomeError('作成後の状態更新が競合しました。照合待ちとして停止します', { state: 'reconcile_required', stopCode: 'SEND_OUTCOME_UNKNOWN' })
+  // POST成功後の永続記録は1つでも失敗したら「成否は確定している(作成済み)が追跡不能」= 照合待ちとして後続全停止
+  try {
+    putPostName(stateDir, key, result.post_name) // 読み戻し用の最小限・期限つき・履歴とは別ファイル
+    const accepted = updateEvent(stateDir, key, 'sending', 'accepted_readback_pending', {
+      accepted_at: new Date().toISOString(), readback_attempt: 0,
+    })
+    if (!accepted.ok) throw new Error('state_update_conflict')
+  } catch (err) {
+    try { triggerGmbStop(stateDir, 'SEND_OUTCOME_UNKNOWN') } catch { /* 停止記録自体の失敗でも照合待ちの例外で止める */ }
+    try { updateEvent(stateDir, key, 'sending', 'reconcile_required', { note: 'post_create_record_failed' }) } catch { /* 記録不能: 送信中のまま残り、次回起動時に照合待ちへ回収される */ }
+    throw new SendOutcomeError('作成後の記録に失敗しました。照合待ちとして停止します', { state: 'reconcile_required', stopCode: 'SEND_OUTCOME_UNKNOWN', cause: err })
   }
   return { accepted: true, externalResult: { publication: 'readback_pending', event_ref: eventRef(key) } }
 }

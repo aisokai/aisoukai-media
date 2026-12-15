@@ -20,11 +20,12 @@ import {
   ROOT, appendMediaLog, effectiveGatePolicy, getJstTimestamp, listJobs, loadGateConfig,
   saveJob, transitionJob,
 } from './lib/media-queue.mjs'
-import { GMB_APPLYABLE_TYPES, applyJob, buildApplyPayload, jobBinding, toGuardPayload } from './lib/media-apply.mjs'
-import { loadSafetyConfig, verifySendConditions } from './lib/gmb-safety/guard.mjs'
+import { GMB_APPLYABLE_TYPES, applyJob, buildApplyPayload, jobBinding, reconcileScheduledJobs, toGuardPayload } from './lib/media-apply.mjs'
+import { SendBlockedError, loadSafetyConfig, verifySendConditions } from './lib/gmb-safety/guard.mjs'
+import { defaultPublicationCheck } from './lib/gmb-safety/publication.mjs'
 import { isAutoEligibleJobType } from './lib/gmb-safety/kinds.mjs'
 import { isGmbStopped, triggerGmbStop } from './lib/gmb-safety/stop.mjs'
-import { listEvents, markInterruptedSends } from './lib/gmb-safety/event-store.mjs'
+import { listEvents, markInterruptedSends, redactExpiredPostNames } from './lib/gmb-safety/event-store.mjs'
 import { resolveStateDir } from './lib/gmb-safety/state-dir.mjs'
 
 // 返信テンプレ → flag binding variant の固定対応表
@@ -68,7 +69,7 @@ export function selectAutoExecutable(jobs, config, { variantResolver = resolveRe
 
 export async function runExecutor({
   apply = false, config = loadGateConfig(), client = null, dir, logPath,
-  stateDir = null, safety, configLoader = null, notify = null,
+  stateDir = null, safety, safetyLoader = null, configLoader = null, notify = null, publicationCheck = undefined,
 } = {}) {
   if (!config) {
     return { executed: [], skipped: 'gate config なし (全てhuman_gate扱い)' }
@@ -78,6 +79,8 @@ export async function runExecutor({
   if (preStop.stopped) return { executed: [], skipped: `GMB緊急停止中 (${preStop.reason})` }
   // 前回の未解決（送信中のまま・照合待ち・公開未確認）が残っていれば、解決するまで後続の自動送信を禁止する
   if (stateDir && apply) {
+    redactExpiredPostNames(stateDir) // 期限切れの投稿名を実行のたびに無効化
+    reconcileScheduledJobs({ stateDir, dir, logPath }) // 終端なのにscheduledのまま残ったjobを復旧
     markInterruptedSends(stateDir, { olderThanMs: 5 * 60_000 })
     if (listEvents(stateDir).some((r) => ['reconcile_required', 'unconfirmed'].includes(r.state))) {
       triggerGmbStop(stateDir, 'SEND_OUTCOME_UNKNOWN')
@@ -98,17 +101,14 @@ export async function runExecutor({
       executed.push({ id: job.id, type: job.type, skipped: 'flag_off_during_run' })
       continue
     }
-    if (!apply) {
-      executed.push({ id: job.id, type: job.type, dryRun: true })
-      continue
-    }
-    // 送信前検証を承認記録より先に実施: 不成立なら承認も送信もせず review_pending のまま残す
+    // 送信前検証を承認記録より先に実施（dry-runでも実施し、実行時にブロックされる理由を表示する）: 不成立なら承認も送信もせず review_pending のまま残す
     {
-      const safetyCfg = safety === undefined ? loadSafetyConfig() : safety
+      const safetyCfg = (safetyLoader ?? (() => (safety === undefined ? loadSafetyConfig() : safety)))()
       let check
       try {
         check = verifySendConditions({
           payload: toGuardPayload(buildApplyPayload(job)), config: liveConfig, safety: safetyCfg, stateDir, auto: true, approvedBy: 'auto:media-executor', binding: jobBinding(job),
+          publicationCheck: publicationCheck === undefined ? defaultPublicationCheck() : publicationCheck,
         })
       } catch (err) {
         check = { ok: false, blockers: [{ code: 'PAYLOAD_BUILD_FAILED', detail: String(err.message).slice(0, 80), critical: false }] }
@@ -123,6 +123,10 @@ export async function runExecutor({
         continue
       }
     }
+    if (!apply) {
+      executed.push({ id: job.id, type: job.type, dryRun: true })
+      continue
+    }
     // 候補選定後にHumanが差し戻した可能性があるため、承認記録の直前にjobを再取得して状態を確認する
     {
       const fresh = listJobs({ dir }).find((j) => j.id === job.id)
@@ -134,8 +138,8 @@ export async function runExecutor({
         approved_by: 'auto:media-executor',
         approved_at: getJstTimestamp(),
       })
-      saveJob(approved, { dir, logPath })
-      const result = await applyJob({ id: job.id, apply: true, client, dir, logPath, config: liveConfig, stateDir, safety, configLoader: loader })
+      saveJob(approved, { dir, logPath, expectPrevStatus: 'review_pending' }) // 承認記録は条件付き更新（直前の差し戻しを上書きしない）
+      const result = await applyJob({ id: job.id, apply: true, client, dir, logPath, config: liveConfig, stateDir, safety, safetyLoader, configLoader: loader, publicationCheck })
       executed.push({ id: job.id, type: job.type, dryRun: false, externalResult: result.externalResult })
       if (notify) await notify(
         `🤖 自動実行 (事後通知): ${job.id} ${job.type}\nID: ${JSON.stringify(result.externalResult)}\n問題があれば gmb-apply --delete-... で取り消せます`,
@@ -145,7 +149,8 @@ export async function runExecutor({
       executed.push({ id: job.id, type: job.type, error: err.message })
       appendMediaLog({ event: 'executor_job_failed', job_id: job.id, error: String(err.message) }, logPath)
       // 認証異常・拠点不一致・証拠異常・送信成否不明など重大異常は、GMBの後続自動送信を止める
-      if (err.stopRequired) { halted = err.stopCode ?? 'critical_anomaly'; break }
+      // 重大異常、または想定外の例外（送信後の記録失敗など成否を判断できないもの）は後続を止める。通常のブロックだけ継続
+      if (err.stopRequired || !(err instanceof SendBlockedError)) { halted = err.stopCode ?? 'unexpected_error'; break }
     }
   }
 

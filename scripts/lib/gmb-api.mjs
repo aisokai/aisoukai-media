@@ -8,6 +8,7 @@
 //   - 送信 (reply / localPost)                  : scripts/lib/media-apply.mjs 経由のみ。
 //     直接CLIから送信する経路は gmb-apply.mjs (approved job + --apply 必須) だけ。
 
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './media-queue.mjs'
@@ -178,6 +179,10 @@ export async function deleteReviewReply({ reviewId, fetchImpl = fetch, locationC
   return { deleted: true, reply_name: `${name}/reply` }
 }
 
+export function destinationFingerprintOf(cfg) {
+  return createHash('sha256').update(`${cfg.account_id}/${cfg.location_id}`).digest('hex')
+}
+
 export function buildLocalPostPayload({ draftText, ctaUrl = null }) {
   return {
     languageCode: 'ja',
@@ -187,11 +192,18 @@ export function buildLocalPostPayload({ draftText, ctaUrl = null }) {
   }
 }
 
-export async function createLocalPost({ draftText, ctaUrl = null, fetchImpl = fetch, locationConfig = null, locationRef = null, beforeSend = null }) {
+export async function createLocalPost({ draftText, ctaUrl = null, fetchImpl = fetch, locationConfig = null, locationRef = null, destinationFingerprint = null, beforeSend = null }) {
   const cfg = locationConfig ?? loadLocationConfig()
   // レビューで承認された拠点の内部参照と、実際の送信先設定(location_ref)が一致しなければ未送信で停止
   if (!locationRef || cfg.location_ref !== locationRef) {
     const e = new Error('承認済みの拠点参照と送信先設定が一致しません。送信しません')
+    e.notSent = true
+    e.stopCode = 'LOCATION_MISMATCH'
+    throw e
+  }
+  // 実際の送信先(account/location)の指紋が、先生が拠点参照ごとに固定した値と一致しなければ未送信で停止
+  if (!destinationFingerprint || destinationFingerprintOf(cfg) !== destinationFingerprint) {
+    const e = new Error('送信先の account/location が、承認された拠点参照に固定された値と一致しません。送信しません')
     e.notSent = true
     e.stopCode = 'LOCATION_MISMATCH'
     throw e

@@ -16,6 +16,7 @@ export const SAFETY = Object.freeze({
   policy_version: 'test-policy-v1', language: 'ja', max_chars: 1500,
   canonical_host: HOST, approved_hosts: [HOST], allowed_location_refs: ['loc-dummy-1'],
   trusted_identities: [{ ...GEN, role: 'generator' }, { ...REV, role: 'reviewer' }],
+  destination_fingerprints: { 'loc-dummy-1': 'fp-dummy-1' },
 })
 export const PASS_CHECKS = { medical_ad: 'pass', fact: 'pass', personal_info: 'pass', duplicate: 'pass', length: 'pass', url: 'pass' }
 
@@ -42,7 +43,8 @@ export function monthlyPayload(month = '2027-01', text = '【1月のお知らせ
   }
 }
 
-export const bindingOf = (p) => ({ payload_hash: dotted(payloadHash(p)), source_event_key: p.source_event_key, location_ref: p.location_ref })
+export const PUB_OK = () => ({ ok: true })
+export const bindingOf = (p) => ({ payload_hash: dotted(payloadHash(p)), source_event_key: p.source_event_key, location_ref: p.location_ref, source_content_version: 'ver.1' })
 
 export function reviewed(state, payload, over = {}) {
   return appendReviewEvidence(state, {
@@ -87,12 +89,12 @@ export function makeJob(payload, { type = 'gmb_blog_summary', approvedBy = 'auto
 }
 
 // 偽クライアント: 実クライアントと同じ契約（拠点参照の一致確認・認証後のbeforeSend呼び出し）を守る
-export function fakeClient({ create, get, configuredLocationRef = 'loc-dummy-1', authDelay = null } = {}) {
+export function fakeClient({ create, get, configuredLocationRef = 'loc-dummy-1', configuredFingerprint = 'fp-dummy-1', authDelay = null } = {}) {
   const calls = { create: 0, get: 0 }
   return {
     calls,
-    async createPost({ locationRef, beforeSend }) {
-      if (locationRef !== configuredLocationRef) { const e = new Error('location mismatch'); e.notSent = true; e.stopCode = 'LOCATION_MISMATCH'; throw e }
+    async createPost({ locationRef, destinationFingerprint, beforeSend }) {
+      if (locationRef !== configuredLocationRef || destinationFingerprint !== configuredFingerprint) { const e = new Error('location mismatch'); e.notSent = true; e.stopCode = 'LOCATION_MISMATCH'; throw e }
       if (authDelay) await authDelay()
       if (beforeSend) await beforeSend()
       calls.create += 1

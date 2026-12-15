@@ -3,27 +3,33 @@
 // 実クライアント(認証情報/Keychain/OAuth)経路には一切到達させない: 全ケースで偽clientを注入し、通知は注入stubのみ。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyJob, settleJobFromReadback } from '../scripts/lib/media-apply.mjs'
 import { runExecutor } from '../scripts/media-executor.mjs'
 import { listJobs, saveJob } from '../scripts/lib/media-queue.mjs'
 import { SendBlockedError } from '../scripts/lib/gmb-safety/guard.mjs'
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { approveMediaJob } from '../scripts/lib/telegram-media-commands.mjs'
+import { buildMediaPendingDigest } from '../scripts/notify-media-pending.mjs'
+import { reconcileScheduledJobs } from '../scripts/lib/media-apply.mjs'
+import { ROOT } from '../scripts/lib/media-queue.mjs'
 import { listEvents, markInterruptedSends, readEvent, reserveEvent, updateEvent } from '../scripts/lib/gmb-safety/event-store.mjs'
 import { runReadbackPass } from '../scripts/lib/gmb-safety/readback.mjs'
 import { isGmbStopped } from '../scripts/lib/gmb-safety/stop.mjs'
 import {
-  ON, SAFETY, cfg, fakeClient, makeJob, monthlyPayload, newState, payloadFor, reviewed,
+  ON, PUB_OK, SAFETY, cfg, fakeClient, makeJob, monthlyPayload, newState, payloadFor, reviewed,
 } from './helpers/gmb-safety-fixtures.mjs'
 
 globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN_IN_TEST') } // 実クライアントが使われたら失敗
 
-async function setup(payload, { state, client, flags = ON, type, approvedBy, loader, mutateJob } = {}) {
+async function setup(payload, { state, client, flags = ON, type, approvedBy, loader, mutateJob, safetyLoader = () => SAFETY } = {}) {
   const m = makeJob(payload, { type, approvedBy })
   const config = cfg(flags)
   if (mutateJob) mutateJob(m)
-  return { ...m, run: () => applyJob({ id: m.job.id, apply: true, client, dir: m.dir, logPath: m.logPath, config, stateDir: state, safety: SAFETY, configLoader: loader ?? (() => config) }) }
+  return { ...m, run: () => applyJob({ id: m.job.id, apply: true, client, dir: m.dir, logPath: m.logPath, config, stateDir: state, safety: SAFETY, safetyLoader, publicationCheck: PUB_OK, configLoader: loader ?? (() => config) }) }
 }
 const blockedCodes = (e) => e.blockers?.map((b) => b.code) ?? []
 
@@ -149,7 +155,7 @@ test('作成応答の異常: name欠落/REJECTED/未知状態は停止。記録�
 test('executor: 外部通知は既定で0件（成功時も）。通知stubが無ければ呼ばれない', async () => {
   const state = newState(); const p = payloadFor({ slug: '2026-12-02-a' }); reviewed(state, p)
   const m = makeJob(p, { status: 'review_pending' })
-  const res = await runExecutor({ apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, client: fakeClient() })
+  const res = await runExecutor({ apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client: fakeClient() })
   assert.equal(res.executed[0].dryRun, false)
   assert.equal(listJobs({ dir: m.dir })[0].status, 'scheduled')
 })
@@ -157,10 +163,10 @@ test('executor: 外部通知は既定で0件（成功時も）。通知stubが�
 test('executor: 全OFF・緊急停止flagで0件、実行途中OFFで以降スキップ', async () => {
   const state = newState(); const p = payloadFor({ slug: '2026-12-02-a' }); reviewed(state, p)
   const m = makeJob(p, { status: 'review_pending' }); const client = fakeClient()
-  assert.equal((await runExecutor({ apply: true, config: cfg({}), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, client })).executed.length, 0)
-  assert.match((await runExecutor({ apply: true, config: cfg({ ...ON, gmb_emergency_stop: true }), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, client })).skipped, /緊急停止/)
+  assert.equal((await runExecutor({ apply: true, config: cfg({}), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client })).executed.length, 0)
+  assert.match((await runExecutor({ apply: true, config: cfg({ ...ON, gmb_emergency_stop: true }), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client })).skipped, /緊急停止/)
   let n = 0
-  const res = await runExecutor({ apply: true, config: cfg(ON), configLoader: () => (n += 1) <= 1 ? cfg(ON) : cfg({}), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, client })
+  const res = await runExecutor({ apply: true, config: cfg(ON), configLoader: () => (n += 1) <= 1 ? cfg(ON) : cfg({}), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client })
   assert.equal(client.calls.create, 0); assert.ok(res.executed.every((e) => e.skipped || e.blocked || e.error))
 })
 
@@ -168,11 +174,11 @@ test('executor: 1件目が応答不明なら後続を送らず、次回実行(�
   const state = newState(); const dir = mkdtempSync(join(tmpdir(), 'gmb-q2-')); const logPath = join(dir, 'l.jsonl')
   for (const slug of ['2026-12-03-b', '2026-12-04-c']) { const p = payloadFor({ slug }); reviewed(state, p); saveJob(makeJob(p, { status: 'review_pending' }).job, { dir, logPath }) }
   const client = fakeClient({ create: () => { throw new Error('ECONNRESET') } })
-  const res = await runExecutor({ apply: true, config: cfg(ON), dir, logPath, stateDir: state, safety: SAFETY, client })
+  const res = await runExecutor({ apply: true, config: cfg(ON), dir, logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client })
   assert.equal(client.calls.create, 1); assert.ok(res.halted)
   // 停止解除(先生操作)を模して停止ファイルが無い状態でも、照合待ちが残る限り送信しない
   const state2Events = listEvents(state, 'reconcile_required'); assert.equal(state2Events.length, 1)
-  const again = await runExecutor({ apply: true, config: cfg(ON), dir, logPath, stateDir: state, safety: SAFETY, client })
+  const again = await runExecutor({ apply: true, config: cfg(ON), dir, logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client })
   assert.equal(client.calls.create, 1); assert.ok(again.skipped)
 })
 
@@ -180,11 +186,11 @@ test('executor: 事前検査の重大異常は永続停止ファイルになり�
   const state = newState(); const p = payloadFor({ slug: '2026-12-05-x' }); reviewed(state, p)
   const m = makeJob(p, { status: 'review_pending' }); const client = fakeClient()
   m.rewriteDraft(payloadFor({ slug: '2026-12-05-x', draft_text: `${p.draft_text}(改変)` })) // 承認後の差し替え
-  const res = await runExecutor({ apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, client })
+  const res = await runExecutor({ apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client })
   assert.equal(res.halted, 'critical_anomaly'); assert.equal(client.calls.create, 0)
   const p2 = payloadFor({ slug: '2026-12-06-y' }); reviewed(state, p2)
   const m2 = makeJob(p2, { status: 'review_pending' })
-  const next = await runExecutor({ apply: true, config: cfg(ON), dir: m2.dir, logPath: m2.logPath, stateDir: state, safety: SAFETY, client })
+  const next = await runExecutor({ apply: true, config: cfg(ON), dir: m2.dir, logPath: m2.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client })
   assert.match(next.skipped, /緊急停止/); assert.equal(client.calls.create, 0)
 })
 
@@ -193,7 +199,7 @@ test('executor: 候補選定後にHumanが差し戻したjobは承認記録も�
   const m = makeJob(p, { status: 'review_pending' }); const client = fakeClient()
   let n = 0
   const res = await runExecutor({
-    apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, client,
+    apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client,
     configLoader: () => { n += 1; if (n === 1) { const j = listJobs({ dir: m.dir })[0]; saveJob({ ...j, status: 'rejected' }, { dir: m.dir, logPath: m.logPath }) } return cfg(ON) },
   })
   assert.equal(client.calls.create, 0); assert.equal(res.executed[0].skipped, 'job_state_changed')
@@ -202,7 +208,7 @@ test('executor: 候補選定後にHumanが差し戻したjobは承認記録も�
 test('executor: 送信前検証に落ちたjobは承認記録も送信もされずreview_pendingのまま', async () => {
   const state = newState(); const p = payloadFor({ slug: '2026-12-08-noev' }) // 証拠なし
   const m = makeJob(p, { status: 'review_pending' }); const client = fakeClient()
-  const res = await runExecutor({ apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, client, notify: async () => { throw new Error('通知禁止') } })
+  const res = await runExecutor({ apply: true, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client, notify: async () => { throw new Error('通知禁止') } })
   assert.equal(client.calls.create, 0); assert.ok(res.executed[0].blocked.includes('EVIDENCE_MISSING'))
   assert.equal(listJobs({ dir: m.dir })[0].status, 'review_pending')
 })
@@ -210,4 +216,107 @@ test('executor: 送信前検証に落ちたjobは承認記録も送信もされ�
 test('通信禁止: fetchトラップ有効。偽クライアントのみを使い、実クライアント経路には到達していない', async () => {
   assert.throws(() => globalThis['fe' + 'tch']('https://example.invalid/'), /NETWORK_FORBIDDEN_IN_TEST/)
   reserveEvent(newState(), 'noop'); assert.ok(updateEvent)
+})
+
+// ── 2回目レビューの指摘への追加テスト ──
+test('認証待ち中に信頼主体/許可拠点/承認ホスト/方針版を取り消すと送信0件（安全設定もPOST直前に再取得）', async () => {
+  const revocations = {
+    trusted: { ...SAFETY, trusted_identities: [] }, location: { ...SAFETY, allowed_location_refs: [] },
+    host: { ...SAFETY, approved_hosts: ['other.clinic-dummy.jp'] }, policy: { ...SAFETY, policy_version: 'v2' },
+  }
+  for (const [name, revoked] of Object.entries(revocations)) {
+    const state = newState(); const p = payloadFor(); reviewed(state, p)
+    let current = SAFETY
+    const client = fakeClient({ authDelay: async () => { current = revoked } })
+    await assert.rejects((await setup(p, { state, client, safetyLoader: () => current })).run(), (e) => e.state === 'denied')
+    assert.equal(client.calls.create, 0, name)
+  }
+})
+
+test('送信先の指紋が固定値と異なれば未送信でLOCATION_MISMATCH停止（内部参照が同じでも）', async () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  const client = fakeClient({ configuredFingerprint: 'fp-of-another-location' })
+  await assert.rejects((await setup(p, { state, client })).run(), (e) => e.stopCode === 'LOCATION_MISMATCH')
+  assert.equal(client.calls.create, 0)
+  assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).reason, 'stop_file:LOCATION_MISMATCH')
+})
+
+test('送信直前に元記事が公開確定でなくなっていれば送信0件・重大停止', async () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  const client = fakeClient(); const a = await setup(p, { state, client })
+  await assert.rejects(
+    applyJob({ id: a.job.id, apply: true, client, dir: a.dir, logPath: a.logPath, config: cfg(ON), stateDir: state, safety: SAFETY, publicationCheck: () => ({ ok: false, reason: 'archived' }) }),
+    (e) => blockedCodes(e).includes('SOURCE_ARTICLE_NOT_PUBLISHED'),
+  )
+  assert.equal(client.calls.create, 0); assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).stopped, true)
+})
+
+test('POST成功後に投稿名の保存が失敗しても照合待ち・停止し、同一実行中の後続送信もしない', async () => {
+  const state = newState(); const dir = mkdtempSync(join(tmpdir(), 'gmb-q3-')); const logPath = join(dir, 'l.jsonl')
+  const ps = ['2026-12-03-b', '2026-12-04-c'].map((slug) => { const p = payloadFor({ slug }); reviewed(state, p); saveJob(makeJob(p, { status: 'review_pending' }).job, { dir, logPath }); return p })
+  // namesの保存先を先に占有 → putPostName(wx) が失敗する
+  const names = join(state, 'names'); mkdirSync(names, { recursive: true })
+  for (const p of ps) writeFileSync(join(names, `${createHash('sha256').update(p.source_event_key).digest('hex')}.json`), '{}')
+  const client = fakeClient()
+  const res = await runExecutor({ apply: true, config: cfg(ON), dir, logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client })
+  assert.equal(client.calls.create, 1); assert.ok(res.halted)
+  assert.equal(isGmbStopped({ config: cfg(ON), stateDir: state }).stopped, true)
+  const evs = listEvents(state) // 処理順はjob IDの乱数で決まるため、どちらか1件だけが記録される
+  assert.equal(evs.length, 1)
+  assert.ok(['reconcile_required', 'sending'].includes(evs[0].state))
+})
+
+test('executor dry-run: 実行時にブロックされる理由を表示（証拠なし）', async () => {
+  const state = newState(); const p = payloadFor({ slug: '2026-12-09-d' }); const m = makeJob(p, { status: 'review_pending' })
+  const res = await runExecutor({ apply: false, config: cfg(ON), dir: m.dir, logPath: m.logPath, stateDir: state, safety: SAFETY, publicationCheck: PUB_OK, client: fakeClient() })
+  assert.ok(res.executed[0].blocked.includes('EVIDENCE_MISSING'))
+})
+
+test('Human承認: 下書きが固定内容と異なれば承認拒否。承認待ちdigestにGMB投稿を含めない', async () => {
+  const p = payloadFor({ slug: '2026-12-10-e' }); const m = makeJob(p, { status: 'review_pending' })
+  m.rewriteDraft(payloadFor({ slug: '2026-12-10-e', draft_text: 'すり替え本文' }))
+  assert.throws(() => approveMediaJob({ id: m.job.id, by: '先生', dir: m.dir, logPath: m.logPath }), /固定内容と一致しない/)
+  m.rewriteDraft(p)
+  assert.equal(approveMediaJob({ id: m.job.id, by: '先生', dir: m.dir, logPath: m.logPath }).status, 'approved')
+  assert.ok(!buildMediaPendingDigest().text.includes('gmb_blog_summary'), '実queue(既存)にも、GMB投稿の種別名・本文を出さない')
+})
+
+test('読み戻しCLI: gmb_readback_live OFF では実API(認証情報)に到達せず、--dry-runもAPI取得なし', () => {
+  const state = newState()
+  for (const args of [[], ['--dry-run']]) {
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'gmb-readback.mjs'), ...args], { env: { PATH: process.env.PATH, GMB_STATE_DIR: state }, encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /OFF|dry-run/)
+    assert.ok(!/認証情報|Keychain|トークン/.test(r.stdout + r.stderr))
+  }
+})
+
+test('終端イベントなのにscheduledのまま残ったjobを復旧（状態反映途中の中断）', async () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  const client = fakeClient(); const a = await setup(p, { state, client }); await a.run()
+  await runReadbackPass({ stateDir: state, client, now: Date.now() + 2 * 60_000 }) // onSettled なし = job反映前に中断した状況
+  assert.equal(listJobs({ dir: a.dir })[0].status, 'scheduled')
+  assert.equal(reconcileScheduledJobs({ stateDir: state, dir: a.dir, logPath: a.logPath }).length, 1)
+  assert.equal(listJobs({ dir: a.dir })[0].status, 'executed')
+})
+
+test('読み戻しで認証異常が出たら以降のAPI取得を止め、停止中の再実行でもAPIを呼ばない', async () => {
+  const state = newState(); const calls = []
+  for (const key of ['k1', 'k2']) {
+    reserveEvent(state, key); updateEvent(state, key, 'reserved', 'sending')
+    const { putPostName } = await import('../scripts/lib/gmb-safety/event-store.mjs'); putPostName(state, key, `accounts/a/locations/l/localPosts/${key}`)
+    updateEvent(state, key, 'sending', 'accepted_readback_pending', { accepted_at: new Date().toISOString(), readback_attempt: 0 })
+  }
+  const client = { async getPost(a) { calls.push(a.postName); throw Object.assign(new Error('401'), { httpStatus: 401 }) } }
+  await runReadbackPass({ stateDir: state, client, now: Date.now() + 2 * 60_000 })
+  assert.equal(calls.length, 1)
+  assert.equal((await runReadbackPass({ stateDir: state, client, now: Date.now() + 3 * 60_000 }))[0].result, 'auth_stop_active')
+  assert.equal(calls.length, 1)
+})
+
+test('承認記録の条件付き保存: 読み取り後に差し戻されていたら上書きしない', () => {
+  const p = payloadFor({ slug: '2026-12-11-f' }); const m = makeJob(p, { status: 'review_pending' })
+  const j = listJobs({ dir: m.dir })[0]
+  saveJob({ ...j, status: 'rejected' }, { dir: m.dir, logPath: m.logPath })
+  assert.throws(() => saveJob({ ...j, status: 'approved' }, { dir: m.dir, logPath: m.logPath, expectPrevStatus: 'review_pending' }), /状態が変更されています/)
 })

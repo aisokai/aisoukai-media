@@ -123,7 +123,8 @@ export function getPostName(stateDir, key, now = Date.now()) {
   if (!existsSync(f)) return null
   try {
     const r = JSON.parse(readFileSync(f, 'utf8'))
-    if (!r.post_name || Date.parse(r.retain_until) < now) return null
+    if (!r.post_name) return null
+    if (Date.parse(r.retain_until) < now) { redactPostName(stateDir, key); return null } // 期限切れは読み出し時にも無効化
     return r.post_name
   } catch { return null }
 }

@@ -1,6 +1,6 @@
 // readback.mjs — 作成受付と公開確認の分離。読み戻し状態の判定と再確認スケジュール。
 import { getPostName, listEvents, redactPostName, updateEvent } from './event-store.mjs'
-import { triggerGmbStop } from './stop.mjs'
+import { isGmbStopped, triggerGmbStop } from './stop.mjs'
 
 // 初回案: 1,5,15,60分, 6時間, 24時間後。24時間で打ち切り（運用上の提案値）
 export const READBACK_SCHEDULE_MIN = Object.freeze([1, 5, 15, 60, 360, 1440])
@@ -33,6 +33,9 @@ const isAuthError = (err) => err?.notSent === true || err?.httpStatus === 401 ||
 // onSettled(record, outcome): 終端(confirmed / post_rejected / unconfirmed)に達したイベントをjobへ反映する。
 export async function runReadbackPass({ stateDir, client, now = Date.now(), onSettled = null }) {
   const out = []
+  // 認証異常で停止中は、再試行の読み取りも行わない（先生の確認・停止解除まで）
+  const stop = isGmbStopped({ config: { flags: {} }, stateDir })
+  if (stop.stopped && stop.reason === 'stop_file:AUTH_ERROR') return [{ key: null, result: 'auth_stop_active' }]
   const settle = async (rec, outcome) => { redactPostName(stateDir, rec.event_key); if (onSettled) await onSettled(rec, outcome) }
   for (const ev of listEvents(stateDir, 'accepted_readback_pending')) {
     const accepted = Date.parse(ev.accepted_at ?? ev.history[ev.history.length - 1].at)
@@ -59,7 +62,7 @@ export async function runReadbackPass({ stateDir, client, now = Date.now(), onSe
       if (isAuthError(err)) { // 認証・権限異常は一時障害として扱わず即時停止（状態は保持し、先生の解除後に再開）
         triggerGmbStop(stateDir, 'AUTH_ERROR')
         out.push({ key: ev.event_key, result: 'auth_error_stop' })
-        continue
+        break // 認証・権限異常では以降のAPI取得も行わない
       }
       updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'accepted_readback_pending', { readback_attempt: attempt + 1 })
       out.push({ key: ev.event_key, result: 'fetch_failed_retry' })
@@ -67,20 +70,20 @@ export async function runReadbackPass({ stateDir, client, now = Date.now(), onSe
     }
     const verdict = classifyReadback(res, postName)
     if (verdict.action === 'confirmed') {
-      const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'confirmed', { confirmed_state: res.state })
+      const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'confirmed', { confirmed: true }) // API由来の状態値は保存しない
       if (r.ok) await settle(r.record, 'confirmed')
       out.push({ key: ev.event_key, result: 'confirmed' })
     } else if (verdict.action === 'retry') {
       updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'accepted_readback_pending', { readback_attempt: attempt + 1 })
       out.push({ key: ev.event_key, result: 'retry' })
     } else if (verdict.action === 'rejected') {
+      triggerGmbStop(stateDir, 'POST_REJECTED') // 停止を先に永続化
       const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'post_rejected', {})
-      triggerGmbStop(stateDir, 'POST_REJECTED')
       if (r.ok) await settle(r.record, 'post_rejected')
       out.push({ key: ev.event_key, result: 'rejected' })
     } else {
-      const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'unconfirmed', { note: verdict.reason })
       triggerGmbStop(stateDir, 'READBACK_UNCONFIRMED')
+      const r = updateEvent(stateDir, ev.event_key, 'accepted_readback_pending', 'unconfirmed', { note: verdict.reason })
       if (r.ok) await settle(r.record, 'unconfirmed')
       out.push({ key: ev.event_key, result: 'unconfirmed' })
     }

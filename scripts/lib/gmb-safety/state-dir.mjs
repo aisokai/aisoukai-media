@@ -29,5 +29,8 @@ export function assertStateDir(dir) {
 export const stateSub = (stateDir, name) => {
   const p = join(stateDir, name)
   mkdirSync(p, { recursive: true, mode: 0o700 })
+  const real = realpathSync(p)
+  // 配下ディレクトリがリンクで state dir の外(特にrepo内)を指していないこと
+  if (inside(real) || (real !== join(realpathSync(stateDir), name))) throw new Error('state dir 配下の実体が想定の場所ではありません')
   return p
 }

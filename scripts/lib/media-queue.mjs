@@ -422,11 +422,15 @@ export function jobPath(id, dir = MEDIA_QUEUE_DIR) {
 }
 
 // 保存。既存fileがある場合は immutable フィールドの変更を拒否する。
-export function saveJob(job, { dir = MEDIA_QUEUE_DIR, logPath = MEDIA_LOG_PATH } = {}) {
+export function saveJob(job, { dir = MEDIA_QUEUE_DIR, logPath = MEDIA_LOG_PATH, expectPrevStatus = null } = {}) {
   mkdirSync(dir, { recursive: true })
   const path = jobPath(job.id, dir)
   if (existsSync(path)) {
     const existing = JSON.parse(readFileSync(path, 'utf8'))
+    // 条件付き更新: 読み取り後に別主体が状態を変えていたら上書きしない（差し戻しの取りこぼし防止）
+    if (expectPrevStatus && existing.status !== expectPrevStatus) {
+      throw new Error(`状態が変更されています: ${existing.status} (期待: ${expectPrevStatus})`)
+    }
     for (const key of Object.keys(existing)) {
       if (MUTABLE_FIELDS.includes(key)) continue
       if (JSON.stringify(existing[key]) !== JSON.stringify(job[key])) {

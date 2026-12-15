@@ -2,9 +2,10 @@
 // 実クライアント・通知・認証情報に到達するフロー（applyJob / executor）は tests/gmb-safety.integration.mjs。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import matter from 'gray-matter'
 import { buildGmbDraft } from '../scripts/generate-gmb-draft.mjs'
 import { ROOT } from '../scripts/lib/media-queue.mjs'
 import { validateGmbDraft } from '../scripts/lib/gmb-safety/draft-validate.mjs'
@@ -15,15 +16,17 @@ import {
 } from '../scripts/lib/gmb-safety/event-store.mjs'
 import { verifySendConditions } from '../scripts/lib/gmb-safety/guard.mjs'
 import { classifyReadback, runReadbackPass } from '../scripts/lib/gmb-safety/readback.mjs'
-import { assertStateDir } from '../scripts/lib/gmb-safety/state-dir.mjs'
+import { assertStateDir, stateSub } from '../scripts/lib/gmb-safety/state-dir.mjs'
+import { contentVersionOf, defaultPublicationCheck } from '../scripts/lib/gmb-safety/publication.mjs'
+import { assertApprovalBinding } from '../scripts/lib/gmb-safety/binding.mjs'
 import { isGmbStopped } from '../scripts/lib/gmb-safety/stop.mjs'
 import { validateGmbUrl } from '../scripts/lib/gmb-safety/url.mjs'
 import {
-  GEN, HOST, ON, PASS_CHECKS, REV, SAFETY, bindingOf, cfg, monthlyPayload, newState, payloadFor, reviewed, writePost,
+  GEN, HOST, ON, PUB_OK, PASS_CHECKS, REV, SAFETY, bindingOf, cfg, makeJob, monthlyPayload, newState, payloadFor, reviewed, writePost,
 } from './helpers/gmb-safety-fixtures.mjs'
 
 const verify = (state, p, over = {}) => verifySendConditions({
-  payload: p, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true, approvedBy: 'auto:media-executor', binding: bindingOf(p), ...over,
+  payload: p, config: cfg(ON), safety: SAFETY, stateDir: state, auto: true, approvedBy: 'auto:media-executor', binding: bindingOf(p), publicationCheck: PUB_OK, ...over,
 })
 const codes = (r) => r.blockers.map((b) => b.code)
 
@@ -200,7 +203,9 @@ test('投稿リソース名: 履歴と別ファイル・期限つき・無効化
   assert.equal(getPostName(state, 'k2', t0 + 1000), 'accounts/a/locations/l/localPosts/secret1')
   assert.equal(getPostName(state, 'k2', t0 + 26 * 3600_000), null, '期限後は返さない')
   assert.ok(!JSON.stringify(listEvents(state)).includes('secret1'))
-  assert.equal(redactExpiredPostNames(state, t0 + 26 * 3600_000), 1)
+  assert.equal(JSON.parse(readFileSync(join(state, 'names', readdirSync(join(state, 'names'))[0]), 'utf8')).post_name, null, '期限後の読み出しで実体も無効化される')
+  reserveEvent(state, 'k2b'); putPostName(state, 'k2b', 'accounts/a/locations/l/localPosts/secret1b', t0)
+  assert.equal(redactExpiredPostNames(state, t0 + 26 * 3600_000), 1, '読み出しが無くても期限切れ一括無効化')
   reserveEvent(state, 'k3'); putPostName(state, 'k3', 'accounts/a/locations/l/localPosts/secret2'); redactPostName(state, 'k3')
   assert.equal(getPostName(state, 'k3'), null)
 })
@@ -270,4 +275,58 @@ test('停止記録・イベント記録に本文/URL/投稿名が残らない（
   await runReadbackPass({ stateDir: state, client: stubClient(() => ({ name: 'x', state: 'WEIRD' })), now: LATER() })
   const dump = JSON.stringify(listEvents(state)) + readFileSync(join(state, 'GMB_STOP'), 'utf8')
   assert.ok(!dump.includes('SECRETNAME'))
+})
+
+// ── 2回目レビューの指摘への追加テスト ──
+test('送信先の固定: 拠点参照ごとの指紋が未設定なら送信前ブロック', () => {
+  const state = newState(); const p = payloadFor(); reviewed(state, p)
+  assert.ok(codes(verify(state, p, { safety: { ...SAFETY, destination_fingerprints: {} } })).includes('DESTINATION_NOT_PINNED'))
+})
+
+test('公開確定の再確認: 承認後に記事が非公開/アーカイブ/版変更になると重大停止。公開確認関数が無ければ送信不可', () => {
+  const root = mkdtempSync(join(tmpdir(), 'root-')); mkdirSync(join(root, 'content/posts'), { recursive: true })
+  const dir = join(root, 'content/posts')
+  const data = writePost(dir, '2026-12-01-dummy')
+  const md = readFileSync(join(dir, '2026-12-01-dummy.md'), 'utf8')
+  {
+    const parsed = matter(md)
+    const ver = contentVersionOf(parsed.data, parsed.content)
+    const check = defaultPublicationCheck({ root, today: '2026-12-15' })
+    const p = payloadFor(); const b = { ...bindingOf(p), source_content_version: ver }
+    assert.deepEqual(check({ payload: p, binding: b }), { ok: true })
+    assert.equal(check({ payload: p, binding: { ...b, source_content_version: 'other' } }).reason, 'article_version_changed')
+    writeFileSync(join(dir, '2026-12-01-dummy.md'), md.replace('draft: false', 'draft: false\narchived: true'))
+    assert.match(check({ payload: p, binding: b }).reason, /not_publishable/)
+    assert.ok(data)
+    const state = newState(); reviewed(state, p)
+    const r = verify(state, p, { publicationCheck: check, binding: b })
+    assert.ok(r.blockers.some((x) => x.code === 'SOURCE_ARTICLE_NOT_PUBLISHED' && x.critical))
+    assert.ok(codes(verify(state, p, { publicationCheck: null })).includes('PUBLICATION_CHECK_MISSING'))
+  }
+})
+
+test('承認時の内容固定: 下書きがA→B(承認)→Aと戻されても承認できない', () => {
+  const a = payloadFor(); const b = payloadFor({ draft_text: `${a.draft_text}\n差し替え` })
+  const m = makeJob(a, { status: 'review_pending' })
+  assert.doesNotThrow(() => assertApprovalBinding(m.job))
+  m.rewriteDraft(b)
+  assert.throws(() => assertApprovalBinding(m.job), /固定内容と一致しない/)
+  m.rewriteDraft(a)
+  assert.doesNotThrow(() => assertApprovalBinding(m.job))
+  assert.doesNotThrow(() => assertApprovalBinding({ id: 'x', type: 'review_reply' }), '固定内容のない既存jobは対象外')
+})
+
+test('本文中の任意スキームURL/wwwもCTA以外は拒否（ftp/javascript/data/mailto/tel/www）', () => {
+  const state = newState()
+  for (const bad of ['ftp://other.invalid/file', 'javascript:alert(1)', 'data:text/html,x', 'mailto:a@b.jp', 'tel:0312345678', 'www.evil.clinic-dummy.jp']) {
+    const p = monthlyPayload('2027-01', `【1月のお知らせ】詳細は ${bad} へ`); reviewed(state, p)
+    assert.ok(codes(verify(state, p)).includes('URL_INVALID'), bad)
+  }
+})
+
+test('state dir配下(events/names)がrepo内へのリンクなら拒否', () => {
+  const state = newState(); mkdirSync(join(ROOT, 'tmp', 'sub-target'), { recursive: true })
+  symlinkSync(join(ROOT, 'tmp', 'sub-target'), join(state, 'events'))
+  assert.throws(() => stateSub(state, 'events'), /想定の場所ではありません/)
+  assert.throws(() => reserveEvent(state, 'k'), /想定の場所ではありません/)
 })

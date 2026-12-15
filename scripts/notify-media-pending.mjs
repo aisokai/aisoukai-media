@@ -15,7 +15,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { assertActiveHost } from './lib/active-host-guard.mjs'
-import { ROOT, listJobs, loadGateConfig } from './lib/media-queue.mjs'
+import { ROOT, isGmbStopTarget, listJobs, loadGateConfig } from './lib/media-queue.mjs'
 
 function loadEnv() {
   const envPath = join(ROOT, '.env.local')
@@ -39,7 +39,8 @@ async function sendTelegram(botToken, chatId, text) {
 }
 
 export function buildMediaPendingDigest() {
-  const pending = listJobs().filter((j) => ['review_pending', 'human_required'].includes(j.status))
+  // 第1段階: GMB投稿jobは外部通知用digestに含めない（本文・種別・job IDを外部へ渡さない）
+  const pending = listJobs().filter((j) => ['review_pending', 'human_required'].includes(j.status) && !(j.target_channels?.includes('gmb') && isGmbStopTarget(j.type, 'gmb')))
   if (pending.length === 0) return { count: 0, text: '📊 Media Queue: 承認待ちはありません' }
 
   const lines = pending.slice(0, 10).map((j) => {

@@ -20,7 +20,8 @@ import { resolvePostKind } from './gmb-safety/kinds.mjs'
 import { SendBlockedError, loadSafetyConfig, verifySendConditions } from './gmb-safety/guard.mjs'
 import { SendOutcomeError, sendGmbPost } from './gmb-safety/send.mjs'
 import { resolveStateDir } from './gmb-safety/state-dir.mjs'
-import { eventRef } from './gmb-safety/event-store.mjs'
+import { eventRef, listEvents } from './gmb-safety/event-store.mjs'
+import { defaultPublicationCheck } from './gmb-safety/publication.mjs'
 
 export const GMB_APPLYABLE_TYPES = Object.freeze([
   'review_reply', 'gmb_update', 'gmb_blog_summary', 'gmb_monthly_notice', 'gmb_emergency_notice', 'gmb_campaign',
@@ -38,9 +39,9 @@ export function defaultGmbClient() {
       const { putReviewReply } = await import('./gmb-api.mjs')
       return putReviewReply({ reviewId, comment })
     },
-    async createPost({ draftText, ctaUrl, locationRef, beforeSend }) {
+    async createPost({ draftText, ctaUrl, locationRef, destinationFingerprint, beforeSend }) {
       const { createLocalPost } = await import('./gmb-api.mjs')
-      return createLocalPost({ draftText, ctaUrl, locationRef, beforeSend })
+      return createLocalPost({ draftText, ctaUrl, locationRef, destinationFingerprint, beforeSend })
     },
     async getPost({ postName }) {
       const { getLocalPost } = await import('./gmb-api.mjs')
@@ -129,7 +130,10 @@ export function buildApplyPayload(job) {
 
 // 投稿payloadを送信前検証用の形に揃える
 export function jobBinding(job) {
-  return { payload_hash: job.payload_hash ?? null, source_event_key: job.source_event_key ?? null, location_ref: job.location_ref ?? null }
+  return {
+    payload_hash: job.payload_hash ?? null, source_event_key: job.source_event_key ?? null, location_ref: job.location_ref ?? null,
+    source_content_version: job.source_content_version ?? null,
+  }
 }
 
 export function toGuardPayload(payload) {
@@ -141,7 +145,7 @@ export function toGuardPayload(payload) {
 
 export async function applyJob({
   id, apply = false, client = null, dir, logPath, config, executedBy = null,
-  stateDir = null, safety = undefined, configLoader = null,
+  stateDir = null, safety = undefined, safetyLoader = null, configLoader = null, publicationCheck = undefined,
 }) {
   const job = loadJob(id, { dir })
 
@@ -173,19 +177,20 @@ export async function applyJob({
   // GMB投稿は送信前の共通検証・排他・読み戻し管理を必ず通る（通常下書き / 緊急お知らせ / 自動 / 手動 共通）
   if (payload.kind === 'post') {
     const loader = configLoader ?? (() => config ?? loadGateConfig())
-    const safetyCfg = safety === undefined ? loadSafetyConfig() : safety
+    const loadSafety = safetyLoader ?? (() => (safety === undefined ? loadSafetyConfig() : safety))
+    const pubCheck = publicationCheck === undefined ? defaultPublicationCheck() : publicationCheck
     const resolvedState = stateDir ?? (() => { try { return resolveStateDir() } catch { return null } })()
     if (!apply) {
       const sendCheck = verifySendConditions({
-        payload: toGuardPayload(payload), config: loader(), safety: safetyCfg, stateDir: resolvedState,
-        auto: autoApproved, approvedBy: job.approved_by, binding: jobBinding(job),
+        payload: toGuardPayload(payload), config: loader(), safety: loadSafety(), stateDir: resolvedState,
+        auto: autoApproved, approvedBy: job.approved_by, binding: jobBinding(job), publicationCheck: pubCheck,
       })
       return { dryRun: true, job, payload, sendCheck }
     }
     const gmbClient = client ?? defaultGmbClient()
     try {
       const sent = await sendGmbPost({
-        payload: toGuardPayload(payload), client: gmbClient, stateDir: resolvedState, safety: safetyCfg,
+        payload: toGuardPayload(payload), client: gmbClient, stateDir: resolvedState, safetyLoader: loadSafety, publicationCheck: pubCheck,
         configLoader: loader, approvedBy: job.approved_by, auto: autoApproved, binding: jobBinding(job),
       })
       // 作成受付 = scheduled（公開確認前）。executed への遷移は読み戻しで公開確認後のみ。
@@ -257,7 +262,7 @@ export function settleJobFromReadback({ eventRecord, outcome, dir, logPath }) {
   if (outcome === 'confirmed') {
     const executed = transitionJob(job, 'executed', {
       executed_at: getJstTimestamp(),
-      external_result: { ...job.external_result, publication: 'confirmed', confirmed_state: eventRecord.confirmed_state },
+      external_result: { ...job.external_result, publication: 'confirmed' },
     })
     saveJob(executed, { dir, logPath })
     return executed
@@ -268,4 +273,16 @@ export function settleJobFromReadback({ eventRecord, outcome, dir, logPath }) {
   })
   saveJob(failed, { dir, logPath })
   return failed
+}
+
+// 終端イベントがあるのに scheduled のまま残ったjob（状態反映途中の中断）をjobへ反映する復旧処理。
+export function reconcileScheduledJobs({ stateDir, dir, logPath }) {
+  const settled = []
+  for (const rec of listEvents(stateDir)) {
+    const outcome = { confirmed: 'confirmed', post_rejected: 'post_rejected', unconfirmed: 'unconfirmed' }[rec.state]
+    if (!outcome) continue
+    const job = settleJobFromReadback({ eventRecord: rec, outcome, dir, logPath })
+    if (job) settled.push(job.id)
+  }
+  return settled
 }

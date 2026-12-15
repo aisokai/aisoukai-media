@@ -19,6 +19,7 @@ import { loadSafetyConfig } from './lib/gmb-safety/guard.mjs'
 import { buildArticleUrl, checkBodyUrls, validateGmbUrl } from './lib/gmb-safety/url.mjs'
 import { buildEventKey } from './lib/gmb-safety/event-store.mjs'
 import { getPostPublicationStatus } from './lib/post-publication-status.mjs'
+import { contentVersionOf } from './lib/gmb-safety/publication.mjs'
 import { dotted, payloadHash } from './lib/gmb-safety/evidence.mjs'
 
 export const GMB_DRAFTS_DIR = join(ROOT, 'content', 'gmb-drafts')
@@ -63,6 +64,7 @@ export function buildGmbDraft({
   let title = null
   let ctaUrl = null
   let slug = null
+  let sourceContentVersion = null
 
   if (postType === 'blog_summary') {
     if (!postFile) throw new Error('blog_summary には --post <slug> が必要です')
@@ -70,7 +72,8 @@ export function buildGmbDraft({
     const path = join(postsDir, `${slug}.md`)
     if (!existsSync(path)) throw new Error(`記事が見つかりません: ${postFile}`)
     const { data, content } = matter(readFileSync(path, 'utf8'))
-    assertPostPublished(data, { today, content, path })
+    assertPostPublished(data, { today, content, path: `content/posts/${slug}.md` }) // 既存の証拠検証と同じ相対パス
+    sourceContentVersion = contentVersionOf(data, content)
     title = redactSecrets(String(data.title ?? ''))
     body = redactSecrets(String(data.excerpt ?? ''))
     // 下書き生成時の第1段階URL検証。公開ドメイン未設定・不正なら停止（推測のURLは作らない）
@@ -104,11 +107,11 @@ export function buildGmbDraft({
     post_kind: postType, location_ref: locationRef, language: 'ja', topic_type: 'STANDARD',
     draft_text: draftText, cta_url: ctaUrl, source_event_key: sourceEventKey,
   }
-  return { draftText, ctaUrl, warnings, locationRef, sourceEventKey, payloadHash: payloadHash(payload) }
+  return { draftText, ctaUrl, warnings, locationRef, sourceEventKey, sourceContentVersion, payloadHash: payloadHash(payload) }
 }
 
 export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false, locationRef = null, month = null }) {
-  const { draftText, ctaUrl, warnings, sourceEventKey, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, month })
+  const { draftText, ctaUrl, warnings, sourceEventKey, sourceContentVersion, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, month })
   const jobType = GMB_POST_TYPES[postType]
 
   let job = createJob({
@@ -119,7 +122,7 @@ export function generateGmbDraft({ postType, inputText, postFile = null, dryRun 
     riskLevel: postType === 'campaign' ? 'medium' : 'low',
   })
   // 承認対象の内容を job に固定する（immutable）。承認後の下書き差し替えは送信直前に検知される
-  job = { ...job, payload_hash: dotted(hash), source_event_key: sourceEventKey, location_ref: locationRef }
+  job = { ...job, payload_hash: dotted(hash), source_event_key: sourceEventKey, location_ref: locationRef, source_content_version: sourceContentVersion }
   job = transitionJob(job, 'draft_generated')
   job = transitionJob(job, 'review_pending')
 

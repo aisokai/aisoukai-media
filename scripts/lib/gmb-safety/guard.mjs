@@ -42,7 +42,7 @@ export function expectedEventKey(payload) {
 }
 
 // binding: 生成時にjobへ固定した { payload_hash, source_event_key, location_ref }（承認後の差し替え検知）
-export function verifySendConditions({ payload, config, safety, stateDir, auto = false, approvedBy = null, binding = null }) {
+export function verifySendConditions({ payload, config, safety, stateDir, auto = false, approvedBy = null, binding = null, publicationCheck = null }) {
   const blockers = []
   const block = (code, detail = null, critical = false) => blockers.push({ code, detail, critical })
 
@@ -57,6 +57,18 @@ export function verifySendConditions({ payload, config, safety, stateDir, auto =
   const allowed = safety.allowed_location_refs ?? []
   if (allowed.length === 0) block('LOCATION_ALLOWLIST_EMPTY')
   else if (!allowed.includes(payload.location_ref)) block('LOCATION_NOT_ALLOWED', null, true)
+
+  // 送信先の固定: 拠点の内部参照ごとに、先生が確認した送信先の指紋(account/location由来)が設定されていること
+  if (!safety.destination_fingerprints?.[payload.location_ref]) block('DESTINATION_NOT_PINNED', null, false)
+
+  // 公開確定の再確認（blog連動）: 元記事が今も公開確定・同一版であること
+  if (payload.post_kind === 'blog_summary') {
+    if (typeof publicationCheck !== 'function') block('PUBLICATION_CHECK_MISSING')
+    else {
+      const pc = publicationCheck({ payload, binding })
+      if (!pc.ok) block('SOURCE_ARTICLE_NOT_PUBLISHED', pc.reason, true)
+    }
+  }
 
   // 自動送信の対象種別と種別別フラグ（既存の包括フラグでは解禁されない）
   if (auto) {
