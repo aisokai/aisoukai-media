@@ -12,24 +12,23 @@ import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import matter from 'gray-matter'
 import {
-  ROOT, createJob, detectMedicalAdWarnings, getJstTimestamp, redactSecrets, saveJob, transitionJob,
+  ROOT, createJob, detectMedicalAdWarnings, getJstTimestamp, getTodayJst, redactSecrets, saveJob, transitionJob,
 } from './lib/media-queue.mjs'
+import { GMB_POST_KINDS } from './lib/gmb-safety/kinds.mjs'
+import { loadSafetyConfig } from './lib/gmb-safety/guard.mjs'
+import { buildArticleUrl, checkBodyUrls, validateGmbUrl } from './lib/gmb-safety/url.mjs'
+import { buildEventKey } from './lib/gmb-safety/event-store.mjs'
+import { payloadHash } from './lib/gmb-safety/evidence.mjs'
 
 export const GMB_DRAFTS_DIR = join(ROOT, 'content', 'gmb-drafts')
 const POSTS_DIR = join(ROOT, 'content', 'posts')
-// TODO: 本番公開時に実ドメインへ差し替える (先生確認のうえ変更)
-const SITE_URL = 'https://aisoukai-media.example'
 const GMB_LIMIT = 1500
 
-// GMB投稿タイプ (固定enum) → media queue job type の固定対応表
-export const GMB_POST_TYPES = Object.freeze({
-  update: 'gmb_update',
-  emergency_notice: 'gmb_emergency_notice',
-  schedule_change: 'gmb_emergency_notice',
-  campaign: 'gmb_campaign',
-  blog_summary: 'gmb_update',
-  oral_care_tip: 'gmb_update',
-})
+// GMB投稿タイプ (固定enum) → media queue job type の固定対応表。
+// blog_summary と monthly_notice は専用 job type（専用フラグ・専用gate）。他は自動送信の対象外。
+export const GMB_POST_TYPES = Object.freeze(
+  Object.fromEntries(Object.entries(GMB_POST_KINDS).map(([k, v]) => [k, v.jobType])),
+)
 
 const TEMPLATES = Object.freeze({
   update: (body) => `【お知らせ】${body}\n\n今後とも医療法人藍想会をよろしくお願いいたします。`,
@@ -37,10 +36,25 @@ const TEMPLATES = Object.freeze({
   schedule_change: (body) => `【診療時間変更のお知らせ】${body}。お間違えのないようご来院ください。詳細はお電話にてお問い合わせください。`,
   campaign: (body) => `【ご案内】${body}\n\n詳しくは受付またはお電話にてお気軽にお問い合わせください。`,
   blog_summary: (body, { title, url }) => `【ブログ更新】${title}\n\n${body}\n\n続きはこちら: ${url}`,
+  monthly_notice: (body, { month }) => `【${Number(month.slice(5))}月のお知らせ】${body}\n\n今後とも医療法人藍想会をよろしくお願いいたします。`,
   oral_care_tip: (body) => `【お口の健康メモ】${body}\n\n気になる症状がある場合は、お早めにご相談ください。`,
 })
 
-export function buildGmbDraft({ postType, inputText, postFile = null }) {
+// 記事が「公開確定」か。ファイルの存在だけでは公開済みと判定しない。
+export function assertPostPublished(data, today = getTodayJst()) {
+  const reasons = []
+  if (data.draft === true) reasons.push('draft:true')
+  if (!(data.reviewed === true || data.auto_approved === true)) reasons.push('未承認 (reviewed/auto_approved)')
+  if (data.publication_status === 'draft' || data.publication_status === 'rejected') reasons.push(`publication_status=${data.publication_status}`)
+  const when = String(data.publish_at ?? data.date ?? '').slice(0, 10)
+  if (!when || when > today) reasons.push('公開日が未来または不明')
+  if (reasons.length > 0) throw new Error(`記事は公開確定していません: ${reasons.join(' / ')}`)
+}
+
+export function buildGmbDraft({
+  postType, inputText, postFile = null, locationRef = null, publishEventId = null, month = null,
+  safety = loadSafetyConfig(), postsDir = POSTS_DIR, today = getTodayJst(),
+}) {
   if (!(postType in GMB_POST_TYPES)) {
     throw new Error(`post_type が固定enum外です: "${postType}"`)
   }
@@ -49,30 +63,54 @@ export function buildGmbDraft({ postType, inputText, postFile = null }) {
   let body = redactSecrets(String(inputText ?? '').trim())
   let title = null
   let ctaUrl = null
+  let slug = null
 
   if (postType === 'blog_summary') {
     if (!postFile) throw new Error('blog_summary には --post <slug> が必要です')
-    const path = join(POSTS_DIR, postFile.endsWith('.md') ? postFile : `${postFile}.md`)
+    slug = postFile.replace(/\.md$/, '')
+    const path = join(postsDir, `${slug}.md`)
     if (!existsSync(path)) throw new Error(`記事が見つかりません: ${postFile}`)
     const { data } = matter(readFileSync(path, 'utf8'))
+    assertPostPublished(data, today)
+    if (!publishEventId) throw new Error('blog_summary には公開確定イベントID (--publish-event) が必要です')
     title = redactSecrets(String(data.title ?? ''))
     body = redactSecrets(String(data.excerpt ?? ''))
-    ctaUrl = `${SITE_URL}/blog/${postFile.replace(/\.md$/, '')}`
+    // 下書き生成時の第1段階URL検証。公開ドメイン未設定・不正なら停止（推測のURLは作らない）
+    ctaUrl = buildArticleUrl({ slug, canonicalHost: safety?.canonical_host, approvedHosts: safety?.approved_hosts })
+  }
+  if (postType === 'monthly_notice' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '')) {
+    throw new Error('monthly_notice には --month YYYY-MM が必要です')
   }
   if (!body) throw new Error('--input (または記事のexcerpt) が空です')
 
   const draftText = redactSecrets(postType === 'blog_summary'
     ? TEMPLATES.blog_summary(body, { title, url: ctaUrl })
-    : TEMPLATES[postType](body))
+    : postType === 'monthly_notice' ? TEMPLATES.monthly_notice(body, { month }) : TEMPLATES[postType](body))
 
   const warnings = detectMedicalAdWarnings(draftText)
   if (draftText.length > GMB_LIMIT) warnings.push(`文字数上限 (${GMB_LIMIT}) を超えています`)
+  if (ctaUrl) {
+    const u = validateGmbUrl(ctaUrl, { approvedHosts: safety?.approved_hosts })
+    if (!u.ok) throw new Error(`CTA URLが検証に通りません: ${u.reason}`)
+  }
+  const bodyUrls = checkBodyUrls({ draftText, ctaUrl })
+  if (!bodyUrls.ok) throw new Error(`本文中のURLがCTAと一致しません: ${bodyUrls.reason}`)
 
-  return { draftText, ctaUrl, warnings }
+  // 元イベント一意キー（本文は含めない）。位置情報が無い種別は null（送信前検証でブロックされる）
+  let sourceEventKey = null
+  if (locationRef) {
+    if (postType === 'blog_summary') sourceEventKey = buildEventKey({ kind: postType, locationRef, slug, publishEventId })
+    else if (postType === 'monthly_notice') sourceEventKey = buildEventKey({ kind: postType, locationRef, month })
+  }
+  const payload = {
+    post_kind: postType, location_ref: locationRef, language: 'ja', topic_type: 'STANDARD',
+    draft_text: draftText, cta_url: ctaUrl, source_event_key: sourceEventKey,
+  }
+  return { draftText, ctaUrl, warnings, locationRef, sourceEventKey, payloadHash: payloadHash(payload) }
 }
 
-export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false }) {
-  const { draftText, ctaUrl, warnings } = buildGmbDraft({ postType, inputText, postFile })
+export function generateGmbDraft({ postType, inputText, postFile = null, dryRun = false, locationRef = null, publishEventId = null, month = null }) {
+  const { draftText, ctaUrl, warnings, sourceEventKey, payloadHash: hash } = buildGmbDraft({ postType, inputText, postFile, locationRef, publishEventId, month })
   const jobType = GMB_POST_TYPES[postType]
 
   let job = createJob({
@@ -89,6 +127,11 @@ export function generateGmbDraft({ postType, inputText, postFile = null, dryRun 
     id: job.id,
     job_id: job.id,
     post_type: postType,
+    post_kind: postType,
+    location_ref: locationRef,
+    language: 'ja',
+    source_event_key: sourceEventKey,
+    payload_hash: hash,
     draft_text: draftText,
     cta_url: ctaUrl,
     source_post: postFile,
@@ -120,13 +163,16 @@ function main() {
   const postType = getArg('type')
   const inputText = getArg('input')
   const postFile = getArg('post')
+  const locationRef = getArg('location') ?? null
+  const publishEventId = getArg('publish-event') ?? null
+  const month = getArg('month') ?? null
   const dryRun = process.argv.includes('--dry-run')
   if (!postType || (!inputText && !postFile)) {
-    console.error('使い方: node scripts/generate-gmb-draft.mjs --type <update|emergency_notice|schedule_change|campaign|blog_summary|oral_care_tip> (--input "本文" | --post <slug>) [--dry-run]')
+    console.error('使い方: node scripts/generate-gmb-draft.mjs --type <update|emergency_notice|schedule_change|campaign|blog_summary|monthly_notice|oral_care_tip> (--input "本文" | --post <slug> --publish-event <id>) [--location <拠点内部参照>] [--month YYYY-MM] [--dry-run]')
     process.exit(1)
   }
   try {
-    const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun })
+    const { job, draft } = generateGmbDraft({ postType, inputText, postFile, dryRun, locationRef, publishEventId, month })
     console.log(`✅ GMB投稿下書きを生成しました (${dryRun ? 'dry-run・保存なし' : '保存済み'})`)
     console.log(`   job: ${job.id} [${job.status}] gate=${job.gate_policy}`)
     for (const warning of draft.warnings) console.warn(`   ⚠ ${warning}`)

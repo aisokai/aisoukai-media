@@ -78,8 +78,19 @@ export async function getAccessToken({ fetchImpl = fetch } = {}) {
   return cachedToken
 }
 
+// 送信結果の分類用に error へ属性を付ける（実値・本文は含めない）
+//   notSent    : 認証段階で失敗＝リクエスト未送信
+//   definitive : 4xx明確拒否（作成されていないと判断できる）。5xx・タイムアウト・通信断は「応答不明」
+const DEFINITIVE_STATUSES = [400, 401, 403, 404, 422]
+
 async function apiCall(url, { method = 'GET', body = null, fetchImpl = fetch } = {}) {
-  const token = await getAccessToken({ fetchImpl })
+  let token
+  try {
+    token = await getAccessToken({ fetchImpl })
+  } catch (err) {
+    err.notSent = true
+    throw err
+  }
   const res = await fetchImpl(url, {
     method,
     headers: {
@@ -92,7 +103,10 @@ async function apiCall(url, { method = 'GET', body = null, fetchImpl = fetch } =
   const json = await res.json().catch(() => ({}))
   if (!res.ok) {
     const msg = json?.error?.message ?? `HTTP ${res.status}`
-    throw new Error(`GMB API エラー: ${msg}`)
+    const apiErr = new Error(`GMB API エラー: ${msg}`)
+    apiErr.httpStatus = res.status
+    apiErr.definitive = DEFINITIVE_STATUSES.includes(res.status)
+    throw apiErr
   }
   return json
 }
@@ -178,6 +192,12 @@ export async function createLocalPost({ draftText, ctaUrl = null, fetchImpl = fe
     method: 'POST', body: buildLocalPostPayload({ draftText, ctaUrl }), fetchImpl,
   })
   return { post_name: json.name ?? null, state: json.state ?? null }
+}
+
+// 読み戻し（個別投稿の取得）。公開状態の確認専用の読み取り。
+export async function getLocalPost({ postName, fetchImpl = fetch }) {
+  const json = await apiCall(`${V4_API}/${postName}`, { fetchImpl })
+  return { name: json.name ?? null, state: json.state ?? null }
 }
 
 export async function deleteLocalPost({ postName, fetchImpl = fetch }) {

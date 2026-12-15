@@ -13,12 +13,16 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  ROOT, appendMediaLog, createJob, getJstTimestamp, redactSecrets, saveJob, transitionJob, validateJob,
+  ROOT, appendMediaLog, createJob, getJstTimestamp, listJobs, loadGateConfig, redactSecrets, saveJob, transitionJob, validateJob,
 } from './media-queue.mjs'
 import { loadJob } from './telegram-media-commands.mjs'
+import { resolvePostKind } from './gmb-safety/kinds.mjs'
+import { SendBlockedError, loadSafetyConfig, verifySendConditions } from './gmb-safety/guard.mjs'
+import { SendOutcomeError, sendGmbPost } from './gmb-safety/send.mjs'
+import { resolveStateDir } from './gmb-safety/state-dir.mjs'
 
 export const GMB_APPLYABLE_TYPES = Object.freeze([
-  'review_reply', 'gmb_update', 'gmb_emergency_notice', 'gmb_campaign',
+  'review_reply', 'gmb_update', 'gmb_blog_summary', 'gmb_monthly_notice', 'gmb_emergency_notice', 'gmb_campaign',
   'temporary_closure_notice', 'schedule_change_notice',
   'delete_review_reply', 'delete_gmb_post',
 ])
@@ -36,6 +40,10 @@ export function defaultGmbClient() {
     async createPost({ draftText, ctaUrl }) {
       const { createLocalPost } = await import('./gmb-api.mjs')
       return createLocalPost({ draftText, ctaUrl })
+    },
+    async getPost({ postName }) {
+      const { getLocalPost } = await import('./gmb-api.mjs')
+      return getLocalPost({ postName })
     },
     async deleteReply({ reviewId }) {
       const { deleteReviewReply } = await import('./gmb-api.mjs')
@@ -92,23 +100,44 @@ export function buildApplyPayload(job) {
   }
 
   // GMB投稿系: gmb-drafts または emergency-drafts の gmb 文面
-  const gmbDraftPath = (job.output_paths ?? []).find((p) => p.startsWith('content/gmb-drafts/') && p.endsWith('.json'))
+  const gmbDraftPath = (job.output_paths ?? []).find((p) => p.includes('gmb-drafts/') && p.endsWith('.json'))
   if (gmbDraftPath) {
     const abs = join(ROOT, gmbDraftPath)
     if (!existsSync(abs)) throw new Error(`下書きが見つかりません: ${gmbDraftPath}`)
     const draft = JSON.parse(readFileSync(abs, 'utf8'))
-    return { kind: 'post', draftText: draft.draft_text, ctaUrl: draft.cta_url ?? null, sourcePath: gmbDraftPath }
+    return {
+      kind: 'post', draftText: draft.draft_text, ctaUrl: draft.cta_url ?? null, sourcePath: gmbDraftPath,
+      postKind: resolvePostKind({ jobType: job.type, draftKind: draft.post_kind ?? null }),
+      locationRef: draft.location_ref ?? null,
+      language: draft.language ?? 'ja',
+      sourceEventKey: draft.source_event_key ?? null,
+    }
   }
   const emergencyGmbPath = (job.output_paths ?? []).find((p) => p.includes('emergency-drafts/') && p.endsWith('/gmb.md'))
   if (emergencyGmbPath) {
     const abs = join(ROOT, emergencyGmbPath)
     if (!existsSync(abs)) throw new Error(`下書きが見つかりません: ${emergencyGmbPath}`)
-    return { kind: 'post', draftText: readFileSync(abs, 'utf8').trim(), ctaUrl: null, sourcePath: emergencyGmbPath }
+    return {
+      kind: 'post', draftText: readFileSync(abs, 'utf8').trim(), ctaUrl: null, sourcePath: emergencyGmbPath,
+      postKind: resolvePostKind({ jobType: job.type }), locationRef: job.location_ref ?? null,
+      language: 'ja', sourceEventKey: job.source_event_key ?? `gmb|emergency|${job.id}`,
+    }
   }
   throw new Error(`GMB送信対象の下書きが output_paths にありません: ${job.id}`)
 }
 
-export async function applyJob({ id, apply = false, client = null, dir, logPath, config, executedBy = null }) {
+// 投稿payloadを送信前検証用の形に揃える
+export function toGuardPayload(payload) {
+  return {
+    post_kind: payload.postKind, location_ref: payload.locationRef, language: payload.language ?? 'ja',
+    draft_text: payload.draftText, cta_url: payload.ctaUrl ?? null, source_event_key: payload.sourceEventKey,
+  }
+}
+
+export async function applyJob({
+  id, apply = false, client = null, dir, logPath, config, executedBy = null,
+  stateDir = null, safety = undefined, configLoader = null,
+}) {
   const job = loadJob(id, { dir })
 
   const { errors } = validateJob(job, { config })
@@ -134,6 +163,45 @@ export async function applyJob({ id, apply = false, client = null, dir, logPath,
   }
 
   const payload = buildApplyPayload(job)
+  const autoApproved = String(job.approved_by).startsWith('auto:')
+
+  // GMB投稿は送信前の共通検証・排他・読み戻し管理を必ず通る（通常下書き / 緊急お知らせ / 自動 / 手動 共通）
+  if (payload.kind === 'post') {
+    const loader = configLoader ?? (() => config ?? loadGateConfig())
+    const safetyCfg = safety === undefined ? loadSafetyConfig() : safety
+    const resolvedState = stateDir ?? (() => { try { return resolveStateDir() } catch { return null } })()
+    if (!apply) {
+      const sendCheck = verifySendConditions({
+        payload: toGuardPayload(payload), config: loader(), safety: safetyCfg, stateDir: resolvedState,
+        auto: autoApproved, approvedBy: job.approved_by,
+      })
+      return { dryRun: true, job, payload, sendCheck }
+    }
+    const gmbClient = client ?? defaultGmbClient()
+    try {
+      const sent = await sendGmbPost({
+        payload: toGuardPayload(payload), client: gmbClient, stateDir: resolvedState, safety: safetyCfg,
+        configLoader: loader, approvedBy: job.approved_by, auto: autoApproved,
+      })
+      // 作成受付 = scheduled（公開確認前）。executed への遷移は読み戻しで公開確認後のみ。
+      const accepted = transitionJob(job, 'scheduled', { external_result: sent.externalResult })
+      saveJob(accepted, { dir, logPath })
+      appendMediaLog({ event: 'apply_accepted_readback_pending', job_id: job.id, type: job.type, kind: 'post' }, logPath)
+      return { dryRun: false, job: accepted, payload, externalResult: sent.externalResult }
+    } catch (err) {
+      if (err instanceof SendBlockedError) {
+        // 送信していない。jobの状態は変えず、理由コードのみ記録（本文・実値は記録しない）
+        appendMediaLog({ event: 'apply_blocked', job_id: job.id, codes: err.blockers.map((b) => b.code) }, logPath)
+        throw err
+      }
+      if (err instanceof SendOutcomeError) {
+        const failed = transitionJob(job, 'failed', { error: { message: err.state, stop_code: err.stopCode }, retry_count: (job.retry_count ?? 0) + 1 })
+        saveJob(failed, { dir, logPath })
+        appendMediaLog({ event: 'apply_failed', job_id: job.id, outcome: err.state, stop_code: err.stopCode }, logPath)
+      }
+      throw err
+    }
+  }
 
   if (!apply) {
     return { dryRun: true, job, payload }
@@ -144,8 +212,6 @@ export async function applyJob({ id, apply = false, client = null, dir, logPath,
   try {
     if (payload.kind === 'reply') {
       externalResult = await gmb.replyReview({ reviewId: payload.reviewId, comment: payload.comment })
-    } else if (payload.kind === 'post') {
-      externalResult = await gmb.createPost({ draftText: payload.draftText, ctaUrl: payload.ctaUrl })
     } else if (payload.kind === 'delete_reply') {
       externalResult = await gmb.deleteReply({ reviewId: payload.reviewId })
     } else if (payload.kind === 'delete_post') {
@@ -176,4 +242,20 @@ export async function applyJob({ id, apply = false, client = null, dir, logPath,
   }, logPath)
 
   return { dryRun: false, job: executed, payload, externalResult }
+}
+
+// 読み戻しで公開確認できたイベントに対応するjobを executed に進める（scheduled → executed）。
+export function finalizeJobFromReadback({ eventRecord, dir, logPath }) {
+  const jobs = listJobs({ dir, status: 'scheduled' })
+  for (const job of jobs) {
+    if (job.external_result?.post_name && job.external_result.post_name === eventRecord.post_name) {
+      const executed = transitionJob(job, 'executed', {
+        executed_at: getJstTimestamp(),
+        external_result: { ...job.external_result, publication: 'confirmed', confirmed_state: eventRecord.confirmed_state },
+      })
+      saveJob(executed, { dir, logPath })
+      return executed
+    }
+  }
+  return null
 }

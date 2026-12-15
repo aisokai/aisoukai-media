@@ -20,7 +20,11 @@ import {
   ROOT, appendMediaLog, effectiveGatePolicy, getJstTimestamp, listJobs, loadGateConfig,
   saveJob, transitionJob,
 } from './lib/media-queue.mjs'
-import { GMB_APPLYABLE_TYPES, applyJob } from './lib/media-apply.mjs'
+import { GMB_APPLYABLE_TYPES, applyJob, buildApplyPayload, toGuardPayload } from './lib/media-apply.mjs'
+import { loadSafetyConfig, verifySendConditions } from './lib/gmb-safety/guard.mjs'
+import { isAutoEligibleJobType } from './lib/gmb-safety/kinds.mjs'
+import { isGmbStopped } from './lib/gmb-safety/stop.mjs'
+import { resolveStateDir } from './lib/gmb-safety/state-dir.mjs'
 import { notifyTelegramIfConfigured } from './lib/telegram-notify.mjs'
 
 // 返信テンプレ → flag binding variant の固定対応表
@@ -52,6 +56,8 @@ export function selectAutoExecutable(jobs, config, { variantResolver = resolveRe
     if (!GMB_APPLYABLE_TYPES.includes(job.type)) return false
     if (!job.target_channels?.includes('gmb')) return false
     if (job.risk_level === 'high') return false
+    // 第1段階: 自動送信は blog_summary / monthly_notice のみ（他種別は常にHuman Gate）
+    if (!isAutoEligibleJobType(job.type)) return false
     const policy = job.gate_by_channel?.gmb ?? job.gate_policy
     if (policy !== 'auto_when_enabled') return false
     const variant = job.type === 'review_reply' ? variantResolver(job) : null
@@ -60,17 +66,50 @@ export function selectAutoExecutable(jobs, config, { variantResolver = resolveRe
   })
 }
 
-export async function runExecutor({ apply = false, config = loadGateConfig(), client = null, dir, logPath } = {}) {
+export async function runExecutor({
+  apply = false, config = loadGateConfig(), client = null, dir, logPath,
+  stateDir = null, safety, configLoader = null, notify = notifyTelegramIfConfigured,
+} = {}) {
   if (!config) {
     return { executed: [], skipped: 'gate config なし (全てhuman_gate扱い)' }
   }
+  const loader = configLoader ?? (() => config)
+  const preStop = isGmbStopped({ config, stateDir })
+  if (preStop.stopped) return { executed: [], skipped: `GMB緊急停止中 (${preStop.reason})` }
   const candidates = selectAutoExecutable(listJobs({ dir }), config)
   const executed = []
+  let halted = null
 
   for (const job of candidates) {
+    // 実行途中のフラグOFF・緊急停止を各jobの直前に再評価する
+    const liveConfig = loader()
+    const live = isGmbStopped({ config: liveConfig, stateDir })
+    if (live.stopped) { halted = live.reason; break }
+    if (selectAutoExecutable([job], liveConfig).length === 0) {
+      executed.push({ id: job.id, type: job.type, skipped: 'flag_off_during_run' })
+      continue
+    }
     if (!apply) {
       executed.push({ id: job.id, type: job.type, dryRun: true })
       continue
+    }
+    // 送信前検証を承認記録より先に実施: 不成立なら承認も送信もせず review_pending のまま残す
+    {
+      const safetyCfg = safety === undefined ? loadSafetyConfig() : safety
+      let check
+      try {
+        check = verifySendConditions({
+          payload: toGuardPayload(buildApplyPayload(job)), config: liveConfig, safety: safetyCfg, stateDir, auto: true, approvedBy: 'auto:media-executor',
+        })
+      } catch (err) {
+        check = { ok: false, blockers: [{ code: 'PAYLOAD_BUILD_FAILED', detail: String(err.message).slice(0, 80), critical: false }] }
+      }
+      if (!check.ok) {
+        executed.push({ id: job.id, type: job.type, blocked: check.blockers.map((b) => b.code) })
+        appendMediaLog({ event: 'executor_job_blocked', job_id: job.id, codes: check.blockers.map((b) => b.code) }, logPath)
+        if (check.blockers.some((b) => b.critical)) { halted = 'critical_anomaly'; break }
+        continue
+      }
     }
     try {
       // auto承認を記録してからapply (Human承認と区別される)
@@ -79,24 +118,28 @@ export async function runExecutor({ apply = false, config = loadGateConfig(), cl
         approved_at: getJstTimestamp(),
       })
       saveJob(approved, { dir, logPath })
-      const result = await applyJob({ id: job.id, apply: true, client, dir, logPath, config })
+      const result = await applyJob({ id: job.id, apply: true, client, dir, logPath, config: liveConfig, stateDir, safety, configLoader: loader })
       executed.push({ id: job.id, type: job.type, dryRun: false, externalResult: result.externalResult })
-      await notifyTelegramIfConfigured(
+      await notify(
         `🤖 自動実行 (事後通知): ${job.id} ${job.type}\nID: ${JSON.stringify(result.externalResult)}\n問題があれば gmb-apply --delete-... で取り消せます`,
       )
     } catch (err) {
       // applyJob内でfailed遷移済み。executor全体は止めない。
       executed.push({ id: job.id, type: job.type, error: err.message })
       appendMediaLog({ event: 'executor_job_failed', job_id: job.id, error: String(err.message) }, logPath)
+      // 認証異常・拠点不一致・証拠異常・送信成否不明など重大異常は、GMBの後続自動送信を止める
+      if (err.stopRequired) { halted = err.stopCode ?? 'critical_anomaly'; break }
     }
   }
 
-  return { executed, candidates: candidates.length }
+  return { executed, candidates: candidates.length, ...(halted ? { halted } : {}) }
 }
 
 async function main() {
   const apply = process.argv.includes('--apply')
-  const { executed, candidates, skipped } = await runExecutor({ apply })
+  let stateDir = null
+  try { stateDir = resolveStateDir() } catch { /* 未設定は送信前検証でブロックされる */ }
+  const { executed, candidates, skipped, halted } = await runExecutor({ apply, stateDir, configLoader: () => loadGateConfig() })
   if (skipped) {
     console.log(`⏭ ${skipped}`)
     return
@@ -104,8 +147,10 @@ async function main() {
   console.log(`🤖 media executor: 対象 ${candidates ?? 0} 件 (${apply ? '実行' : 'dry-run'})`)
   for (const e of executed) {
     if (e.error) console.error(`   ❌ ${e.id}: ${e.error}`)
+    else if (e.blocked) console.log(`   ⛔ ${e.id}: 送信前検証でブロック (${e.blocked.join(', ')})`)
     else console.log(`   ${e.dryRun ? '[dry-run] ' : '✅ '}${e.id} ${e.type}`)
   }
+  if (halted) console.log(`   ⏹ GMB後続自動送信を停止しました (${halted})`)
   if (executed.length === 0) console.log('   対象なし (フラグOFF または 該当jobなし)')
 }
 

@@ -1,0 +1,9 @@
+{
+  "comment": "GMB投稿の送信前検証設定（第1段階・ローカル開発）。canonical_host / approved_hosts / allowed_location_refs は先生が確認・設定するまで空のまま。空の間は全てのGMB投稿が送信前にブロックされる（fail closed）。これは方針改定『案』に基づく設定で、実運用許可ではない。",
+  "policy_version": "gmb-post-safety-draft-2026-12-15",
+  "language": "ja",
+  "max_chars": 1500,
+  "canonical_host": null,
+  "approved_hosts": [],
+  "allowed_location_refs": []
+}

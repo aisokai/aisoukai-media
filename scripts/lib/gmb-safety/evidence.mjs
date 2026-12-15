@@ -1,0 +1,94 @@
+// evidence.mjs — 最終payloadのSHA-256と、追記専用の独立レビュー証拠。
+// 証拠はrepo外の state dir に JSONL（ハッシュ連鎖）で保存する。生成者と同一主体のレビューは記録自体を拒否する。
+
+import { createHash } from 'node:crypto'
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export const REQUIRED_CHECKS = Object.freeze(['medical_ad', 'fact', 'personal_info', 'duplicate', 'length', 'url'])
+export const EVIDENCE_FILE = 'review-evidence.jsonl'
+
+export function canonicalPayload(p) {
+  return JSON.stringify({
+    post_kind: p.post_kind ?? null,
+    location_ref: p.location_ref ?? null,
+    language: p.language ?? 'ja',
+    topic_type: p.topic_type ?? 'STANDARD',
+    draft_text: p.draft_text ?? null,
+    cta_url: p.cta_url ?? null,
+    source_event_key: p.source_event_key ?? null,
+  })
+}
+
+export function payloadHash(p) {
+  return createHash('sha256').update(canonicalPayload(p)).digest('hex')
+}
+
+function evidencePath(stateDir) { return join(stateDir, EVIDENCE_FILE) }
+const entryHash = (body, prev) => createHash('sha256').update(`${prev}\n${JSON.stringify(body)}`).digest('hex')
+
+export function readEvidenceLog(stateDir) {
+  const path = evidencePath(stateDir)
+  if (!existsSync(path)) return { records: [], intact: true }
+  const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean)
+  const records = []
+  let prev = 'genesis'
+  let intact = true
+  for (const line of lines) {
+    let rec
+    try { rec = JSON.parse(line) } catch { intact = false; break }
+    const { entry_hash: eh, ...body } = rec
+    if (body.prev_hash !== prev || entryHash(body, prev) !== eh) { intact = false; break }
+    prev = eh
+    records.push(rec)
+  }
+  return { records, intact }
+}
+
+export function appendReviewEvidence(stateDir, input) {
+  const errors = []
+  const { source_event_key, post_kind, location_ref, payload_hash, generator, reviewer, checks, policy_version, result } = input
+  for (const [k, v] of Object.entries({ source_event_key, post_kind, location_ref, payload_hash, policy_version })) {
+    if (typeof v !== 'string' || v === '') errors.push(`${k} が必要です`)
+  }
+  if (!generator?.identity || !generator?.family) errors.push('generator.identity/family が必要です')
+  if (!reviewer?.identity || !reviewer?.family) errors.push('reviewer.identity/family が必要です')
+  if (generator?.identity && generator.identity === reviewer?.identity) errors.push('生成者と同一主体のレビューは自己承認として拒否します')
+  if (generator?.family && generator.family === reviewer?.family) errors.push('生成者と同一系統のレビューは独立レビューとして認めません')
+  if (!['PASS', 'FAIL', 'REVOKED'].includes(result)) errors.push('result は PASS / FAIL / REVOKED のいずれか')
+  if (result === 'PASS') {
+    for (const c of REQUIRED_CHECKS) if (checks?.[c] !== 'pass') errors.push(`check ${c} が pass ではありません`)
+  }
+  if (errors.length > 0) throw new Error(`レビュー証拠を記録できません: ${errors.join(' / ')}`)
+
+  mkdirSync(stateDir, { recursive: true })
+  const { records, intact } = readEvidenceLog(stateDir)
+  if (!intact) throw new Error('レビュー証拠ログの整合性が壊れています。追記を拒否します')
+  const prev = records.length ? records[records.length - 1].entry_hash : 'genesis'
+  const body = {
+    source_event_key, post_kind, location_ref, payload_hash, policy_version, result,
+    generator: { identity: generator.identity, family: generator.family },
+    reviewer: { identity: reviewer.identity, family: reviewer.family },
+    checks: Object.fromEntries(REQUIRED_CHECKS.map((c) => [c, checks?.[c] ?? 'not_checked'])),
+    decided_at: input.decided_at ?? new Date().toISOString(),
+    prev_hash: prev,
+  }
+  const rec = { ...body, entry_hash: entryHash(body, prev) }
+  appendFileSync(evidencePath(stateDir), `${JSON.stringify(rec)}\n`, { flag: 'a' })
+  return rec
+}
+
+// 事象キー単位の最新証拠。無い・ログ破損・最新がPASSでない・hash不一致はすべて不成立。
+export function findValidEvidence(stateDir, { sourceEventKey, hash, policyVersion }) {
+  const { records, intact } = readEvidenceLog(stateDir)
+  if (!intact) return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'evidence_log_corrupted' }
+  const latest = [...records].reverse().find((r) => r.source_event_key === sourceEventKey)
+  if (!latest) return { ok: false, code: 'EVIDENCE_MISSING', reason: 'no_review_evidence' }
+  if (latest.result !== 'PASS') return { ok: false, code: 'EVIDENCE_NOT_PASS', reason: `latest_result_${latest.result}` }
+  if (latest.payload_hash !== hash) return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'payload_hash_mismatch' }
+  if (latest.policy_version !== policyVersion) return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'policy_version_changed' }
+  if (latest.generator.identity === latest.reviewer.identity || latest.generator.family === latest.reviewer.family) {
+    return { ok: false, code: 'EVIDENCE_ANOMALY', reason: 'not_independent' }
+  }
+  return { ok: true, evidence: latest }
+}

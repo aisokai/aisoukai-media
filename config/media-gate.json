@@ -9,6 +9,9 @@
     "launchd_apply_jobs": false,
     "gmb_post_auto": false,
     "gmb_post_auto_all": false,
+    "gmb_post_auto_blog_summary": false,
+    "gmb_post_auto_monthly_notice": false,
+    "gmb_emergency_stop": false,
     "gmb_reply_auto_template": false,
     "gmb_reply_auto": false,
     "x_auto": false,
@@ -36,6 +39,14 @@
       "obsidian": "auto"
     },
     "gmb_update": {
+      "gmb": "auto_when_enabled",
+      "obsidian": "auto"
+    },
+    "gmb_blog_summary": {
+      "gmb": "auto_when_enabled",
+      "obsidian": "auto"
+    },
+    "gmb_monthly_notice": {
       "gmb": "auto_when_enabled",
       "obsidian": "auto"
     },
@@ -104,6 +115,8 @@
   },
   "flag_bindings": {
     "gmb_update:gmb": ["gmb_post_auto_all"],
+    "gmb_blog_summary:gmb": ["gmb_post_auto_blog_summary"],
+    "gmb_monthly_notice:gmb": ["gmb_post_auto_monthly_notice"],
     "gmb_emergency_notice:gmb": ["gmb_post_auto"],
     "temporary_closure_notice:gmb": ["gmb_post_auto"],
     "schedule_change_notice:gmb": ["gmb_post_auto"],
