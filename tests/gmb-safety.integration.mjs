@@ -3,7 +3,7 @@
 // 実クライアント(認証情報/Keychain/OAuth)経路には一切到達させない: 全ケースで偽clientを注入し、通知は注入stubのみ。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyJob, settleJobFromReadback } from '../scripts/lib/media-apply.mjs'
@@ -415,4 +415,13 @@ test('先行する別理由の停止があっても、認証異常後は読み�
   assert.equal(calls.length, 1)
   assert.equal((await runReadbackPass({ stateDir: state, client, now: Date.now() + 3 * 60_000 }))[0].result, 'auth_stop_active')
   assert.equal(calls.length, 1)
+})
+
+test('P2-22: generate-gmb-draft --dry-run (blog_summary) は既存0755のstate dirを0700に変更しない', () => {
+  const d = mkdtempSync(join(tmpdir(), 'gmb-perm-cli-')); chmodSync(d, 0o755)
+  const run = (extra) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'generate-gmb-draft.mjs'), '--type', 'blog_summary', '--post', 'no-such-post-p222', ...extra], { env: { PATH: process.env.PATH, GMB_STATE_DIR: d }, encoding: 'utf8' })
+  run(['--dry-run'])
+  assert.equal(statSync(d).mode & 0o777, 0o755)
+  run([])
+  assert.equal(statSync(d).mode & 0o777, 0o700)
 })
