@@ -8,6 +8,7 @@ export function aggregate(parsed, { start, end }) {
   const inRange = parsed.days.filter((d) => want.has(d.date))
   const observed = inRange.filter((d) => d.state === 'value')
   const missing = want.size - observed.length
+  if (observed.length === 0) return { status: 'all_missing', sum: null, observedDays: 0, missingDays: want.size, totalDays: want.size, complete: false }
   return {
     status: 'ok', sum: observed.reduce((a, d) => a + d.value, 0), observedDays: observed.length,
     missingDays: missing, totalDays: want.size, complete: missing === 0,
@@ -42,13 +43,13 @@ export function monthlyRanges(asOf, { mode = 'completed' } = {}) {
     const prev = { start: `${py}-${String(pm).padStart(2, '0')}-01`, end: `${py}-${String(pm).padStart(2, '0')}-${lastDayOf(py, pm)}` }
     return { cur, prev }
   }
-  // month-to-date（前日まで）
+  // month-to-date（前日まで）。前月が短い場合は両期間を同じ日数にそろえて比較する（日数差による誤った増減を避ける）
   const elapsed = Number(asOf.slice(8)) - 1
   if (elapsed < 1) throw new Error('月途中比較には1日以上の経過が必要です')
   const py = m === 1 ? y - 1 : y; const pm = m === 1 ? 12 : m - 1
   const days = Math.min(elapsed, lastDayOf(py, pm))
   return {
-    cur: { start: monthStart(asOf), end: addDays(asOf, -1) },
+    cur: { start: monthStart(asOf), end: addDays(monthStart(asOf), days - 1) },
     prev: { start: `${py}-${String(pm).padStart(2, '0')}-01`, end: `${py}-${String(pm).padStart(2, '0')}-${String(days).padStart(2, '0')}` },
   }
 }

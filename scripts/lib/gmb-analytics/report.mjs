@@ -16,16 +16,17 @@ export const FORBIDDEN_WORDING = Object.freeze(['電話成立', '来院数', '�
 const pct = (r) => `${(r * 100).toFixed(1)}%`
 const REASONS = Object.freeze({
   incomplete_data: '欠測あり（増減率は掲載しません）', prev_zero: '前期間が0（増減率は算出しません）',
-  not_acquired: '未取得・対象外', fetch_failed: '取得失敗',
+  not_acquired: '未取得・対象外', fetch_failed: '取得失敗', all_missing: '全日欠測（0ではありません）',
 })
 
 function row(label, cur, prev, { avg = false } = {}) {
   const c = compare(cur, prev)
   const val = cur.status === 'ok' ? `${cur.sum}` : (REASONS[cur.status] ?? cur.status)
-  const cov = cur.status === 'ok' ? `取得${cur.observedDays}/${cur.totalDays}日 欠測${cur.missingDays}日` : ''
+  const covOf = (a) => `取得${a.observedDays}/${a.totalDays}日 欠測${a.missingDays}日`
+  const cov = `${covOf(cur)} / 前期 ${covOf(prev)}`
   const prevVal = prev.status === 'ok' ? `${prev.sum}` : (REASONS[prev.status] ?? prev.status)
   const change = c.rate === null ? (REASONS[c.reason] ?? c.reason) : pct(c.rate)
-  const a = avg ? ` / 日平均 ${dailyAverage(cur)?.toFixed(1) ?? '—'}` : ''
+  const a = avg ? ` / 日平均 ${dailyAverage(cur)?.toFixed(1) ?? '—'}（前期 ${dailyAverage(prev)?.toFixed(1) ?? '—'}）` : ''
   return { label, val, prevVal, change, cov, a }
 }
 
@@ -41,7 +42,7 @@ export function buildReport({ kind, asOf, data, keywords = null, mode = 'complet
   }
   const sections = [['主指標', PRIMARY], ['条件付き主指標', CONDITIONAL], ['補助指標', AUX]]
   const lines = [`# GMB ${kind === 'weekly' ? '週次（簡易）' : '月次（詳細）'}報告（ダミーデータ試作）`, '',
-    `基準日: ${asOf} / 対象期間: ${cur.start}〜${cur.end} / 比較期間: ${prev.start}〜${prev.end}${mode === 'mtd' && kind === 'monthly' ? '（月途中: 前月の同じ経過日数）' : ''}`, '']
+    `基準日: ${asOf} / 対象期間: ${cur.start}〜${cur.end} / 比較期間: ${prev.start}〜${prev.end}${mode === 'mtd' && kind === 'monthly' ? '（月途中: 前月と同じ日数にそろえて比較）' : ''}`, '']
   const table = []
   for (const [title, list] of sections) {
     lines.push(`## ${title}`, '')

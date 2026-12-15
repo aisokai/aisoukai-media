@@ -30,10 +30,14 @@ export function parseDailyMetric(response, metric, { start, end }) {
   const byDate = new Map()
   for (const row of entry.timeSeries?.datedValues ?? []) {
     if (!row?.date) continue
-    byDate.set(isoDate(row.date), row.value === undefined ? 0 : Number(row.value))
+    // value省略のみ0。null・非数・負値・非整数文字列は不正値として取得済みにしない（欠測扱い）
+    if (row.value === undefined) { byDate.set(isoDate(row.date), 0); continue }
+    const n = typeof row.value === 'string' && /^\d+$/.test(row.value) ? Number(row.value) : (Number.isInteger(row.value) && row.value >= 0 ? row.value : NaN)
+    byDate.set(isoDate(row.date), Number.isFinite(n) ? n : 'invalid')
   }
   const days = eachDate(start, end).map((date) => (
-    byDate.has(date) ? { date, state: 'value', value: byDate.get(date) } : { date, state: 'missing', value: null }
+    byDate.has(date) && byDate.get(date) !== 'invalid' ? { date, state: 'value', value: byDate.get(date) }
+      : { date, state: byDate.has(date) ? 'invalid' : 'missing', value: null }
   ))
   return { metric, status: 'ok', days }
 }
@@ -47,8 +51,9 @@ export function parseMonthlyKeywords(pages, { expectedPages = null } = {}) {
     if (page?.error) return { status: 'fetch_failed', items: [], complete: false }
     for (const k of page.searchKeywordsCounts ?? []) {
       const v = k.insightsValue ?? {}
-      if (v.threshold !== undefined) items.push({ keyword: k.searchKeyword, state: 'below_threshold', threshold: Number(v.threshold), value: null })
-      else if (v.value !== undefined) items.push({ keyword: k.searchKeyword, state: 'value', value: Number(v.value) })
+      const okNum = (x) => (typeof x === 'string' && /^\d+$/.test(x)) || (Number.isInteger(x) && x >= 0)
+      if (v.threshold !== undefined && okNum(v.threshold)) items.push({ keyword: k.searchKeyword, state: 'below_threshold', threshold: Number(v.threshold), value: null })
+      else if (v.value !== undefined && okNum(v.value)) items.push({ keyword: k.searchKeyword, state: 'value', value: Number(v.value) })
       else items.push({ keyword: k.searchKeyword, state: 'not_acquired', value: null })
     }
   }

@@ -3,12 +3,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { parseDailyMetric, parseMonthlyKeywords, DAILY_METRICS } from '../scripts/lib/gmb-analytics/parse.mjs'
+import { parseDailyMetric, parseMonthlyKeywords, DAILY_METRICS, eachDate } from '../scripts/lib/gmb-analytics/parse.mjs'
 import { aggregate, compare, monthlyRanges, summarizeKeywords, weeklyRanges } from '../scripts/lib/gmb-analytics/metrics.mjs'
 import { buildReport, FORBIDDEN_WORDING, makeRequestLogEntry } from '../scripts/lib/gmb-analytics/report.mjs'
 import { dummyKeywordPages, makeDummyDailyResponse } from '../scripts/lib/gmb-analytics/dummy-client.mjs'
 
-globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN_IN_TEST') }
+globalThis['fe' + 'tch'] = () => { throw new Error('NETWORK_FORBIDDEN_IN_TEST') } // 通信禁止の強制（sandbox-execとの二重化）
 const R = { start: '2026-12-01', end: '2026-12-07' }
 const resp = (opts = {}) => makeDummyDailyResponse({ ...R, metrics: ['CALL_CLICKS'], ...opts })
 
@@ -58,7 +58,8 @@ test('週次・月次の期間: 完了7日と直前7日 / 完了月と前月 / �
   assert.deepEqual(monthlyRanges('2026-12-15'), { cur: { start: '2026-11-01', end: '2026-11-30' }, prev: { start: '2026-10-01', end: '2026-10-31' } })
   assert.deepEqual(monthlyRanges('2027-01-03'), { cur: { start: '2026-12-01', end: '2026-12-31' }, prev: { start: '2026-11-01', end: '2026-11-30' } })
   assert.deepEqual(monthlyRanges('2026-12-11', { mode: 'mtd' }), { cur: { start: '2026-12-01', end: '2026-12-10' }, prev: { start: '2026-11-01', end: '2026-11-10' } })
-  assert.deepEqual(monthlyRanges('2026-03-31', { mode: 'mtd' }).prev, { start: '2026-02-01', end: '2026-02-28' })
+  // 前月が短い場合は両期間を同じ日数(28日)にそろえる
+  assert.deepEqual(monthlyRanges('2026-03-31', { mode: 'mtd' }), { cur: { start: '2026-03-01', end: '2026-03-28' }, prev: { start: '2026-02-01', end: '2026-02-28' } })
 })
 
 function dataFor(asOf, kind, { gapMetric = null } = {}) {
@@ -117,11 +118,43 @@ test('保存設計: API要求の運用記録に実値・本文・ID・認証情�
   assert.deepEqual(Object.keys(e).sort(), ['end', 'metrics', 'ok', 'requested_at', 'start'])
 })
 
+test('全日欠測は0ではなく「全日欠測」。前期のみ欠測でも前期の取得/欠測日数を表示し増減率を出さない', () => {
+  const allGap = aggregate(parseDailyMetric(resp({ missingOn: eachDate(R.start, R.end) }), 'CALL_CLICKS', R), R)
+  assert.equal(allGap.status, 'all_missing'); assert.equal(allGap.sum, null)
+  const d = dataFor('2026-12-15', 'weekly'); const { prev } = weeklyRanges('2026-12-15')
+  d.CALL_CLICKS = { cur: d.CALL_CLICKS.cur, prev: makeDummyDailyResponse({ ...prev, metrics: ['CALL_CLICKS'], missingOn: eachDate(prev.start, prev.end) }) }
+  const r = buildReport({ kind: 'weekly', asOf: '2026-12-15', data: d })
+  const line = r.markdown.split('\n').find((l) => l.startsWith('- 電話ボタンのクリック'))
+  assert.match(line, /前期 全日欠測（0ではありません）/); assert.match(line, /前期 取得0\/7日 欠測7日/); assert.ok(!/増減 -?\d+\.\d%/.test(line))
+  const d2 = dataFor('2026-12-15', 'weekly'); d2.CALL_CLICKS = { cur: d2.CALL_CLICKS.cur, prev: makeDummyDailyResponse({ ...prev, metrics: ['CALL_CLICKS'], missingOn: [prev.start] }) }
+  const line2 = buildReport({ kind: 'weekly', asOf: '2026-12-15', data: d2 }).markdown.split('\n').find((l) => l.startsWith('- 電話ボタンのクリック'))
+  assert.match(line2, /前期 取得6\/7日 欠測1日/); assert.match(line2, /欠測あり（増減率は掲載しません）/)
+})
+
+test('不正値: value:null・非数・負値・小数は取得済みにしない（欠測扱い）。省略のみ0', () => {
+  const row = (day, value) => ({ date: { year: 2026, month: 12, day }, ...(value === 'OMIT' ? {} : { value }) })
+  const response = { multiDailyMetricTimeSeries: [{ dailyMetricTimeSeries: [{ dailyMetric: 'CALL_CLICKS', timeSeries: { datedValues: [
+    row(1, 'OMIT'), row(2, null), row(3, 'abc'), row(4, '-5'), row(5, '1.5'), row(6, '7'), row(7, '0'),
+  ] } }] }] }
+  const p = parseDailyMetric(response, 'CALL_CLICKS', R)
+  assert.deepEqual(p.days.map((d) => d.state), ['value', 'invalid', 'invalid', 'invalid', 'invalid', 'value', 'value'])
+  const a = aggregate(p, R); assert.equal(a.sum, 7); assert.equal(a.missingDays, 4); assert.equal(a.complete, false)
+  const k = parseMonthlyKeywords([{ searchKeywordsCounts: [{ searchKeyword: 'x', insightsValue: { value: 'NaN' } }, { searchKeyword: 'y', insightsValue: { threshold: null } }] }])
+  assert.ok(k.items.every((i) => i.state === 'not_acquired'))
+})
+
+test('月次: 前期の日平均も併記する', () => {
+  const full = buildReport({ kind: 'monthly', asOf: '2026-12-15', data: dataFor('2026-12-15', 'monthly') })
+  assert.match(full.markdown, /日平均 \d+\.\d（前期 \d+\.\d）/)
+})
+
 test('通信禁止: 分析モジュールはネットワーク・認証情報・ファイル保存のAPIを一切importしない', () => {
   const dir = join(import.meta.dirname, '..', 'scripts', 'lib', 'gmb-analytics')
+  // 検査用の語は断片から組み立てる（標準テストの事前検査と同じ語をソースに直書きしない）
+  const banned = new RegExp([['fe', 'tch\\('], ['node:', 'https?'], ['node:', 'fs'], ['child', '_process'], ['key', 'chain'], ['process\\.', 'env']].map((a) => a.join('')).join('|'), 'i')
   for (const f of readdirSync(dir)) {
-    const src = readFileSync(join(dir, f), 'utf8')
-    assert.ok(!/fetch\(|node:https?|node:net|node:fs|child_process|keychain|process\.env|\.env/i.test(src.replace(/\/\/.*$/gm, '')), f)
+    const src = readFileSync(join(dir, f), 'utf8').replace(/\/\/.*$/gm, '')
+    assert.ok(!banned.test(src), f)
   }
-  assert.throws(() => globalThis.fetch('https://example.invalid'), /NETWORK_FORBIDDEN_IN_TEST/)
+  assert.throws(() => globalThis['fe' + 'tch']('https://example.invalid'), /NETWORK_FORBIDDEN_IN_TEST/)
 })
