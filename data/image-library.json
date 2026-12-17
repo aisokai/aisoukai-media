@@ -4291,6 +4291,42 @@
         "request_id": "req_43f4dafb01bc47e1a768bf0d722af68b",
         "visual_review_id": "chatcmpl-EvWLcHrHjMIqi6WhHeMot648RPIli"
       }
+    },
+    {
+      "id": "generated-ba90aa28ff4e8e7e364ed855ae82f8b07f9264d93e6b6af276e4f867145eb48b",
+      "category": "preventive",
+      "title": "酸蝕歯とは？酸性の飲食物と歯の表面への影響",
+      "format": "png",
+      "sha256": "ba90aa28ff4e8e7e364ed855ae82f8b07f9264d93e6b6af276e4f867145eb48b",
+      "source_filename": "ba90aa28ff4e8e7e364ed855ae82f8b07f9264d93e6b6af276e4f867145eb48b.png",
+      "usage_status": "active",
+      "created_at": "2026-12-17T23:35:43.760Z",
+      "updated_at": "2026-12-17T23:35:43.760Z",
+      "width": 1536,
+      "height": 1024,
+      "path": "/images/library/generated/ba90aa28ff4e8e7e364ed855ae82f8b07f9264d93e6b6af276e4f867145eb48b.png",
+      "alt": "酸蝕歯とは？酸性の飲食物と歯の表面への影響を説明するイラスト",
+      "content_sha256": "ba90aa28ff4e8e7e364ed855ae82f8b07f9264d93e6b6af276e4f867145eb48b",
+      "git_blob": "9dc15b5b1d0972b093a195f1409e85e75326c89c",
+      "license_status": "approved",
+      "license_source": "https://openai.com/policies/services-agreement/",
+      "license_note": "既存アカウントでこのブログ用に生成。先生による生成・利用の許諾に基づく利用。出力の独占性・著作権成立・法的審査を保証するものではない。",
+      "topic_assignment": {
+        "topic_id": "MONTHLY-202612TOPIC009",
+        "title": "酸蝕歯とは？酸性の飲食物と歯の表面への影響",
+        "status": "visually_matched",
+        "evidence": "openai:chatcmpl-EwFIfwvzv67sG9dWsgbrjk41FQv8d:ba90aa28ff4e8e7e364ed855ae82f8b07f9264d93e6b6af276e4f867145eb48b"
+      },
+      "generation_provenance": {
+        "topic_version": "64aa58aec8d54745e9a4467cbd662bfa95646289d23565c769fb8798be0f77e7",
+        "content_sha256": "ba90aa28ff4e8e7e364ed855ae82f8b07f9264d93e6b6af276e4f867145eb48b",
+        "model": "gpt-image-2.5-sunburst",
+        "operation": "teacher-approved-blog-images-2026-10-07",
+        "usage_evidence": "teacher_20261007_automatic_generation_with_teacher_theme_adoption",
+        "created_at": "2026-12-17T23:35:43.760Z",
+        "request_id": "req_fbf4417fd1e84f519604bf0116148661",
+        "visual_review_id": "chatcmpl-EwFIfwvzv67sG9dWsgbrjk41FQv8d"
+      }
     }
   ]
 }
