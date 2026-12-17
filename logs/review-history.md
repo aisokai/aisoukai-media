@@ -1015,3 +1015,10 @@ slug: 2026-12-16-mwf-8fee2111715c15c3e4bdd341c2e0bfb5e8f599900df9a6dcbc953140817
 reviewed_by: 三谷
 date: 2026-12-16
 
+## 2026-12-18T08:43:16.107+09:00
+datetime: 2026-12-18T08:43:16.107+09:00
+action: approve
+slug: 2026-12-18-mwf-fb76c91bf88d60ddbf7f0d83748d0dcd59dfff776ebdfbaa287fd0776c1dc058
+reviewed_by: 三谷
+date: 2026-12-18
+
