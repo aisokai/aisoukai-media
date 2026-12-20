@@ -4327,6 +4327,42 @@
         "request_id": "req_fbf4417fd1e84f519604bf0116148661",
         "visual_review_id": "chatcmpl-EwFIfwvzv67sG9dWsgbrjk41FQv8d"
       }
+    },
+    {
+      "id": "generated-f8879a2a8d8edaf51d5242fa6283d4dd0dbca653bc546cb868f503b44f9e5f9b",
+      "category": "cavity",
+      "title": "歯にひびが入ったかも？考えられるサインと歯科での確認",
+      "format": "png",
+      "sha256": "f8879a2a8d8edaf51d5242fa6283d4dd0dbca653bc546cb868f503b44f9e5f9b",
+      "source_filename": "f8879a2a8d8edaf51d5242fa6283d4dd0dbca653bc546cb868f503b44f9e5f9b.png",
+      "usage_status": "active",
+      "created_at": "2026-12-20T23:37:27.870Z",
+      "updated_at": "2026-12-20T23:37:27.870Z",
+      "width": 1536,
+      "height": 1024,
+      "path": "/images/library/generated/f8879a2a8d8edaf51d5242fa6283d4dd0dbca653bc546cb868f503b44f9e5f9b.png",
+      "alt": "歯にひびが入ったかも？考えられるサインと歯科での確認を説明するイラスト",
+      "content_sha256": "f8879a2a8d8edaf51d5242fa6283d4dd0dbca653bc546cb868f503b44f9e5f9b",
+      "git_blob": "edad89d155538eef6268cc5ed4253b2e8ae6f64c",
+      "license_status": "approved",
+      "license_source": "https://openai.com/policies/services-agreement/",
+      "license_note": "既存アカウントでこのブログ用に生成。先生による生成・利用の許諾に基づく利用。出力の独占性・著作権成立・法的審査を保証するものではない。",
+      "topic_assignment": {
+        "topic_id": "MONTHLY-202612TOPIC011",
+        "title": "歯にひびが入ったかも？考えられるサインと歯科での確認",
+        "status": "visually_matched",
+        "evidence": "openai:chatcmpl-ExKkyJGhLrCplUtM5diNzjvbyH3qM:f8879a2a8d8edaf51d5242fa6283d4dd0dbca653bc546cb868f503b44f9e5f9b"
+      },
+      "generation_provenance": {
+        "topic_version": "129e3498515a8db0a06f10891f2ca33cca715355d7fdfa9bc96f705d551ab85f",
+        "content_sha256": "f8879a2a8d8edaf51d5242fa6283d4dd0dbca653bc546cb868f503b44f9e5f9b",
+        "model": "gpt-image-2.5-sunburst",
+        "operation": "teacher-approved-blog-images-2026-10-07",
+        "usage_evidence": "teacher_20261007_automatic_generation_with_teacher_theme_adoption",
+        "created_at": "2026-12-20T23:37:27.870Z",
+        "request_id": "req_5f5ac94e87114cabaceaaa50d04534d9",
+        "visual_review_id": "chatcmpl-ExKkyJGhLrCplUtM5diNzjvbyH3qM"
+      }
     }
   ]
 }
