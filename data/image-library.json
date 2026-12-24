@@ -4363,6 +4363,42 @@
         "request_id": "req_5f5ac94e87114cabaceaaa50d04534d9",
         "visual_review_id": "chatcmpl-ExKkyJGhLrCplUtM5diNzjvbyH3qM"
       }
+    },
+    {
+      "id": "generated-0d7c30796ecb2512c421e3fe538137694ed70dddf657b4e1e85a545cddf90a5e",
+      "category": "general",
+      "title": "睡眠時無呼吸症候群の口腔内装置とは？歯科で相談できること",
+      "format": "png",
+      "sha256": "0d7c30796ecb2512c421e3fe538137694ed70dddf657b4e1e85a545cddf90a5e",
+      "source_filename": "0d7c30796ecb2512c421e3fe538137694ed70dddf657b4e1e85a545cddf90a5e.png",
+      "usage_status": "active",
+      "created_at": "2026-12-24T23:39:10.400Z",
+      "updated_at": "2026-12-24T23:39:10.400Z",
+      "width": 1536,
+      "height": 1024,
+      "path": "/images/library/generated/0d7c30796ecb2512c421e3fe538137694ed70dddf657b4e1e85a545cddf90a5e.png",
+      "alt": "睡眠時無呼吸症候群の口腔内装置とは？歯科で相談できることを説明するイラスト",
+      "content_sha256": "0d7c30796ecb2512c421e3fe538137694ed70dddf657b4e1e85a545cddf90a5e",
+      "git_blob": "99883b1bde387992f77c01e8a175a8a1f9ef3a67",
+      "license_status": "approved",
+      "license_source": "https://openai.com/policies/services-agreement/",
+      "license_note": "既存アカウントでこのブログ用に生成。先生による生成・利用の許諾に基づく利用。出力の独占性・著作権成立・法的審査を保証するものではない。",
+      "topic_assignment": {
+        "topic_id": "MONTHLY-202612TOPIC013",
+        "title": "睡眠時無呼吸症候群の口腔内装置とは？歯科で相談できること",
+        "status": "visually_matched",
+        "evidence": "openai:chatcmpl-EymgpW2LjgA7JKeKoioN8RiUjYhmg:0d7c30796ecb2512c421e3fe538137694ed70dddf657b4e1e85a545cddf90a5e"
+      },
+      "generation_provenance": {
+        "topic_version": "6e6cd253c56a9e97af077bb4e9ab0a68b81a2a6c96caecebb2d29f1fd722534e",
+        "content_sha256": "0d7c30796ecb2512c421e3fe538137694ed70dddf657b4e1e85a545cddf90a5e",
+        "model": "gpt-image-2.5-sunburst",
+        "operation": "teacher-approved-blog-images-2026-10-07",
+        "usage_evidence": "teacher_20261007_automatic_generation_with_teacher_theme_adoption",
+        "created_at": "2026-12-24T23:39:10.400Z",
+        "request_id": "req_5468d9bcd19d48fcb4b2c7488db5cd34",
+        "visual_review_id": "chatcmpl-EymgpW2LjgA7JKeKoioN8RiUjYhmg"
+      }
     }
   ]
 }
