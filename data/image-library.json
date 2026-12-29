@@ -4435,6 +4435,42 @@
         "request_id": "req_2274c3fe215246af98cd8423c5513520",
         "visual_review_id": "chatcmpl-Ezs4XudpJnw7OnQrJQ1ezZQr1QEJn"
       }
+    },
+    {
+      "id": "generated-375bd62ec8b14a08dab07b58bafe107ca095eaf32edb1e061169735a7672ac56",
+      "category": "preventive",
+      "title": "矯正装置を使っている人の歯みがき：磨き残しを減らす工夫",
+      "format": "png",
+      "sha256": "375bd62ec8b14a08dab07b58bafe107ca095eaf32edb1e061169735a7672ac56",
+      "source_filename": "375bd62ec8b14a08dab07b58bafe107ca095eaf32edb1e061169735a7672ac56.png",
+      "usage_status": "active",
+      "created_at": "2026-12-29T23:38:18.737Z",
+      "updated_at": "2026-12-29T23:38:18.737Z",
+      "width": 1536,
+      "height": 1024,
+      "path": "/images/library/generated/375bd62ec8b14a08dab07b58bafe107ca095eaf32edb1e061169735a7672ac56.png",
+      "alt": "矯正装置を使っている人の歯みがき：磨き残しを減らす工夫を説明するイラスト",
+      "content_sha256": "375bd62ec8b14a08dab07b58bafe107ca095eaf32edb1e061169735a7672ac56",
+      "git_blob": "34b19c2b8e3ee8e1a5a38fcd30407b464d74eff2",
+      "license_status": "approved",
+      "license_source": "https://openai.com/policies/services-agreement/",
+      "license_note": "既存アカウントでこのブログ用に生成。先生による生成・利用の許諾に基づく利用。出力の独占性・著作権成立・法的審査を保証するものではない。",
+      "topic_assignment": {
+        "topic_id": "MONTHLY-202612TOPIC014",
+        "title": "矯正装置を使っている人の歯みがき：磨き残しを減らす工夫",
+        "status": "visually_matched",
+        "evidence": "openai:chatcmpl-F0b3j0bF6FffpOzxIUK7XbdIkxIc8:375bd62ec8b14a08dab07b58bafe107ca095eaf32edb1e061169735a7672ac56"
+      },
+      "generation_provenance": {
+        "topic_version": "8564f0a2a6502dd089c4e77a53d10754e334204b6ff6dac2d6cb4a629b7526d2",
+        "content_sha256": "375bd62ec8b14a08dab07b58bafe107ca095eaf32edb1e061169735a7672ac56",
+        "model": "gpt-image-2.5-sunburst",
+        "operation": "teacher-approved-blog-images-2026-10-07",
+        "usage_evidence": "teacher_20261007_automatic_generation_with_teacher_theme_adoption",
+        "created_at": "2026-12-29T23:38:18.737Z",
+        "request_id": "req_1862c6814e2c49a090306c090d6cb5b4",
+        "visual_review_id": "chatcmpl-F0b3j0bF6FffpOzxIUK7XbdIkxIc8"
+      }
     }
   ]
 }
