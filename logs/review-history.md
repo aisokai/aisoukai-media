@@ -1050,3 +1050,11 @@ slug: 2026-12-30-mwf-39383a4d47ddaafb9b75406a1a7fac552e2ceff015dc1636b3b37691387
 reviewed_by: 三谷
 date: 2026-12-30
 
+## 2026-12-30T19:25:17.395+09:00
+datetime: 2026-12-30T19:25:17.395+09:00
+action: approve
+slug: 2026-12-31-year-end-greeting
+reviewed_by: 三谷
+date: 2026-12-31
+publish_at: 2026-12-31
+
