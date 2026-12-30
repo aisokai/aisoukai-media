@@ -1,5 +1,4 @@
-import {createHash} from 'node:crypto'
-import {createAutoImages,imageRegenerationAuthorized} from './mwf-auto-images.mjs'
+import {createAutoImages,imageRegenerationAuthorized,verifyDeployedImage,readImageState} from './mwf-auto-images.mjs'
 import {openDeliveryStore} from './mwf-delivery.mjs'
 import {createCandidateSupply} from './mwf-candidate-supply.mjs'
 import {metadataTopicOverlap} from './mwf-topic-overlap.mjs'
@@ -22,7 +21,7 @@ import {createIsolatedSync} from './mwf-isolated-sync.mjs'
 import {validatePostArtifact} from './post-artifact-validation.mjs'
 import {readOpaqueRegular} from '../mwf-inventory-metadata.mjs'
 import {inventoryHash,comparisonSet,metadataEntry} from './mwf-inventory.mjs'
-import {topicContentVersion,isProtectedEditorialInput} from '../../src/lib/tieredPublication.mjs'
+import {topicContentVersion,isProtectedEditorialInput,BLOG_POLICY_VERSION} from '../../src/lib/tieredPublication.mjs'
 import {MWF_INVENTORY_ANCHOR} from '../../src/lib/mwfServerAuthority.mjs'
 import {createServerClient} from './mwf-server-client.mjs'
 const ORIGIN='https://github.com/aisokai/aisoukai-media.git'
@@ -32,6 +31,12 @@ function calendarDate(value){
  return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===value
 }
 const titleKey=value=>value.normalize('NFKC').toLowerCase().replace(/\s/g,'')
+function precheckKeys(topic,comparisonHash){
+ const legacyKey=inventoryHash(`${topicContentVersion(topic)}:${comparisonHash}`)
+ // Preserve the original v4 namespace only for its actual editorial policy.
+ const policy=BLOG_POLICY_VERSION==='aisoukai-media-tiered-blog-2026-09-14'?'':`${BLOG_POLICY_VERSION}:`
+ return{legacyKey,key:inventoryHash(`${policy}${PRECHECK_REQUEST_VERSION}:${legacyKey}`)}
+}
 function duplicateEntry(topic,entries){return entries.find(e=>e.metadata.source_topic_id===topic.id||titleKey(e.metadata.title)===titleKey(String(topic.title_candidate??topic.title)))}
 export function currentMwfSlot(now=new Date()){const d=new Date(+now+9*3600000);return[1,3,5].includes(d.getUTCDay())&&d.getUTCHours()*60+d.getUTCMinutes()>=510?`${d.toISOString().slice(0,10)}T08:30:00+09:00`:null}
 export function createGithubServerTransport({spawnImpl,native,request}){
@@ -59,7 +64,7 @@ export function createProductionRuntime({recoveryTopic,backfill,candidateSupplyE
  const gitEnv={...native,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_TERMINAL_PROMPT:'0',GIT_ALLOW_PROTOCOL:'https',GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'credential.https://github.com.helper',GIT_CONFIG_VALUE_0:'!/opt/homebrew/bin/gh auth git-credential',GIT_AUTHOR_NAME:'MWF Draft Runner',GIT_AUTHOR_EMAIL:'mwf@users.noreply.github.com',GIT_COMMITTER_NAME:'MWF Draft Runner',GIT_COMMITTER_EMAIL:'mwf@users.noreply.github.com'}
  const identity=spawnImpl('/usr/bin/git',['rev-parse','HEAD'],{cwd:runnerRoot,env:gitEnv,encoding:'utf8',timeout:10000}),clean=spawnImpl('/usr/bin/git',['status','--porcelain','--untracked-files=all','--','scripts','src','package.json','package-lock.json'],{cwd:runnerRoot,env:gitEnv,encoding:'utf8',timeout:10000})
  if(identity.status!==0||identity.stdout.trim()!==env.MWF_RUNNER_VERSION||clean.status!==0||clean.stdout.trim())throw Error('runner_version_mismatch')
- const request=(url,options)=>fetchImpl(url,{...options,redirect:'error',signal:AbortSignal.timeout(url.includes('openai.com')?180000:300000)})
+ const request=(url,options)=>fetchImpl(url,{...options,redirect:'error',signal:options.signal??AbortSignal.timeout(url.includes('openai.com')?180000:300000)})
  function github(method,path,body){
   if(!['GET','POST','PATCH'].includes(method)||!(/^(?:contents\/(?:data\/[A-Za-z0-9_./-]+|public\/images\/library\/generated\/[a-f0-9]{64}\.png|content\/posts(?:\/\d{4}-\d{2}-\d{2}-[A-Za-z0-9_-]+\.md)?)(?:\?ref=(?:main|[a-f0-9]{40}))?|git\/(?:ref\/heads\/main|refs\/heads\/main|commits(?:\/[a-f0-9]{40})?|trees(?:\/[a-f0-9]{40}\?recursive=1)?|blobs))$/.test(path))||path.includes('..'))throw Error('github_scope_rejected')
   const result=spawnImpl('/opt/homebrew/bin/gh',['api','--hostname','github.com','--method',method,`repos/aisokai/aisoukai-media/${path}`,...(body?['--input','-']:[])],{env:native,input:body?JSON.stringify(body):undefined,encoding:'utf8',timeout:30000,maxBuffer:16*1024*1024,stdio:['pipe','pipe','pipe']})
@@ -96,14 +101,36 @@ export function createProductionRuntime({recoveryTopic,backfill,candidateSupplyE
   // An authorized image regeneration keeps the verdict it passed at selection: the AI overlap judgement (and its
   // cached holds) is not consulted again. The exact checks above still apply, and nothing is written to the cache.
   if(regeneration)return{status:'clear'}
-  const legacyKey=inventoryHash(`${topicContentVersion(topic)}:${comparisonHash}`),key=inventoryHash(`${PRECHECK_REQUEST_VERSION}:${legacyKey}`)
+  const {legacyKey,key}=precheckKeys(topic,comparisonHash)
   const current=cached(key);if(current)return{...current,requestVersion:PRECHECK_REQUEST_VERSION}
   // Verdicts of earlier request versions used stricter overlap criteria and are not read. Completed unversioned
   // verdicts (related/ambiguous) are too; other unversioned records keep the legacy repair conditions.
   const old=cached(legacyKey);if(old&&!['precheck_related','precheck_ambiguous'].includes(old.reason)&&!canRepairLegacyPrecheck(old,legacyKey,topic,data.entries))return{...projectPrecheckCache(old),requestVersion:'legacy'}
   if(!env.OPENAI_API_KEY)return{status:'hold',reason:'generation_configuration_missing'}
   remember({key,status:'hold',reason:'precheck_unknown'})
-  try{const response=await request('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(buildPrecheckRequest(topic,data.entries))});let result;try{result=await response.json()}catch{}const answer={key,requestVersion:PRECHECK_REQUEST_VERSION,...classifyPrecheckResponse(response.status,result)};remember(answer);return answer}catch{return{status:'hold',reason:'precheck_unknown'}}
+  try{const response=await request('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(buildPrecheckRequest(topic,data.entries))});let result;try{result=await response.json()}catch{}const answer={key,requestVersion:PRECHECK_REQUEST_VERSION,...classifyPrecheckResponse(response.status,result)}
+   // The strict decision envelope does not identify a specific comparison.
+   if(answer.reason==='precheck_related')answer.matchedPath='unknown'
+   remember(answer);return answer}catch{return{status:'hold',reason:'precheck_unknown'}}
+ }
+ // A related verdict is a durable stop, including pre-upgrade generation failures.
+ // Read current inputs only. A changed version must pass server adoption and precheck again.
+ async function relatedRevision(item){
+  if(!item.topic||item.topic.id!==item.topicId)return null
+  const rows=(await csv()).filter(row=>(row.id??row.topic_id)===item.topicId)
+  if(rows.length!==1)return null
+  const topic={...rows[0],id:item.topicId},version=topicContentVersion(topic)
+  if(topic.status!=='approved'||isProtectedEditorialInput(topic)||backfill&&version!==backfill.topicVersion)return null
+  if(topic.publish_date&&(!calendarDate(topic.publish_date)||topic.publish_date>item.slot.slice(0,10)))return null
+  const data=await localComparisons(),{key}=precheckKeys(topic,data.hash)
+  if(key===item.precheckKey)return null
+  if(!item.precheckKey&&version===topicContentVersion(item.topic))return{key}
+  if(metadataTopicOverlap(topic,data.entries).reason||cached(key)?.reason==='precheck_related')return null
+  const prepared=await server().prepare({slot:item.slot,publicationMode:backfill?'draft-only':undefined,topicId:item.topicId,topicVersion:version})
+  if(prepared.status!=='ready'||prepared.topicVersion!==version||prepared.comparisonHash!==data.hash)return null
+  const checked=await precheck(topic,data.hash),disposition=precheckDraftDisposition(checked)
+  if(disposition==='hold')return checked.reason==='precheck_related'?{key}:null
+  return{topic:{...topic,serverTopicVersion:version,...(disposition==='draft_only'?{metadataReviewReason:'metadata_review_required'}:{})}}
  }
  const select=async({items,slot})=>{
   const evidence=inventory().data,existing=items.find(i=>recoveryTopic?i.topicId===recoveryTopic:!['backfill','restore'].includes(i.deliveryMode)&&i.slot===slot);if(existing)return{topicId:existing.topicId,topic:existing.topic}
@@ -124,6 +151,7 @@ export function createProductionRuntime({recoveryTopic,backfill,candidateSupplyE
    const snapshot=await selectionComparisons
    const overlap=snapshot.reason?{reason:snapshot.reason}:metadataTopicOverlap(topic,snapshot.data.entries)
    if(overlap.reason){holds.push(projectCandidateHold(topic,overlap.reason));continue}
+   if(cached(precheckKeys(topic,snapshot.data.hash).key)?.reason==='precheck_related'){holds.push(projectCandidateHold(topic,'precheck_related'));continue}
    try{github('GET',`contents/data/topic-adoptions/${topic.id}.json?ref=main`)}catch(error){holds.push(projectCandidateHold(topic,error.code==='NOT_FOUND'?'topic_adoption_missing':'topic_adoption_unavailable'));continue}
    const version=topicContentVersion(topic),prepared=await server().prepare({slot,publicationMode:backfill?'draft-only':undefined,topicId:topic.id,topicVersion:version})
    if(prepared.status!=='ready'||prepared.topicVersion!==version){holds.push(projectCandidateHold(topic,prepared.reason??'server_prepare_pending'));continue}
@@ -144,20 +172,39 @@ export function createProductionRuntime({recoveryTopic,backfill,candidateSupplyE
  }catch{return imageShortage('image_inventory_unavailable')}}
 
  const autoImages=createAutoImages({root,github,now,enabled:autoImagesEnabled&&Boolean(env.OPENAI_API_KEY),request:(url,options)=>{if(!['https://api.openai.com/v1/images/generations','https://api.openai.com/v1/chat/completions'].includes(url))throw Error('image_endpoint_rejected');return request(url,{...options,headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json'}})},publicRequest:(url,options)=>{if(!/^https:\/\/aisoukai-media\.vercel\.app\/images\/library\/generated\/[a-f0-9]{64}\.png$/.test(url))throw Error('image_public_endpoint_rejected');return request(url,options)}})
- const generate=async({slot,topic,idempotencyKey,resumeImageWait=false})=>{
+ const generate=async({slot,topic,idempotencyKey,resumeImageWait=false,imageHash,imageJournal,checkpointImage,beforeArticle})=>{
   if(!topic||isProtectedEditorialInput(topic)||!env.OPENAI_API_KEY)return{status:'not-generated'}
   const prepared=await server().prepare({slot,publicationMode:backfill?'draft-only':undefined,topicId:topic.id,topicVersion:topicContentVersion(topic)})
   if(prepared.status!=='ready'||prepared.topicVersion!==topicContentVersion(topic)){
+   if(resumeImageWait&&imageHash&&['unavailable','unknown','pending'].includes(prepared.status)&&!prepared.reason)return{status:'not-generated',reason:'image_server_unavailable'}
    let match;if(prepared.reason==='duplicate_metadata')try{match=duplicateEntry(topic,(await localComparisons()).entries)?.path}catch{}
    return{status:'not-generated',reason:prepared.reason??'server_prepare_pending',match}
   }
   const checked=await precheck(topic,prepared.comparisonHash,{regeneration:imageRegenerationAuthorized({root,topic})})
-  if(precheckDraftDisposition(checked)==='hold')return{status:'not-generated',reason:checked.reason,match:checked.matchedPath}
+  if(precheckDraftDisposition(checked)==='hold')return{status:'not-generated',reason:checked.reason,match:checked.matchedPath,precheckKey:checked.key}
   const title=String(topic.title_candidate??topic.title??'').trim(),category=String(topic.category??'その他');if(!title)return{status:'not-generated'}
   let selectedImage=await approvedImage(topic)
-  if(autoImagesEnabled&&selectedImage.image_selection_status==='missing'){const image=await autoImages(topic,{adoptionVerified:true,deploymentOnly:resumeImageWait});if(image.status!=='ready')return{status:'not-generated',reason:image.reason.startsWith('image_')?image.reason:`image_${image.reason.replaceAll('-','_')}`};selectedImage=image.image}
-  if(resumeImageWait&&!/^\/images\/library\/generated\/[a-f0-9]{64}\.png$/.test(selectedImage.image??''))return{status:'not-generated',reason:'image_resume_unproven'}
-  if(/^\/images\/library\/generated\/[a-f0-9]{64}\.png$/.test(selectedImage.image??'')){try{const response=await request(`https://aisoukai-media.vercel.app${selectedImage.image}`,{method:'GET'});if(!response.ok||response.headers?.get('content-type')?.split(';')[0]!=='image/png'||createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex')!==selectedImage.image_content_hash)return{status:'not-generated',reason:'image_deployment_pending'}}catch{return{status:'not-generated',reason:'image_deployment_pending'}}}
+  const local=readImageState(root,topic)
+  const generated=/^\/images\/library\/generated\/([a-f0-9]{64})\.png$/.exec(selectedImage.image??'')
+  const unproven={status:'not-generated',reason:'image_resume_unproven'}
+  const deploymentOnly=resumeImageWait||['committing','deployed-pending','ready','deployment-failed'].includes(local?.status)
+  if(resumeImageWait&&imageHash&&selectedImage.image_selection_reason==='image_inventory_unavailable')return{status:'not-generated',reason:'image_inventory_unavailable'}
+  if(deploymentOnly&&(!generated||!imageHash&&!local||imageJournal&&!local))return unproven
+  if(generated&&(selectedImage.image_content_hash!==generated[1]||imageHash&&imageHash!==generated[1]||local&&local.hash!==generated[1]))return unproven
+  let verification
+  if(generated&&!local){
+   checkpointImage?.(generated[1],false)
+   verification=await verifyDeployedImage(request,generated[1])
+  }else if(deploymentOnly||generated||autoImagesEnabled&&selectedImage.image_selection_status==='missing'){
+   if(!autoImagesEnabled||generated&&!deploymentOnly)return unproven
+   verification=await autoImages(topic,{adoptionVerified:true,deploymentOnly,checkpointImage})
+   if(verification.status==='ready')selectedImage=verification.image
+  }
+  if(verification&&verification.status!=='ready'){
+   const reason=verification.reason.startsWith('image_')?verification.reason:`image_${verification.reason.replaceAll('-','_')}`
+   return{status:'not-generated',reason,httpStatus:verification.httpStatus,detail:verification.detail}
+  }
+  beforeArticle?.()
   try{const prompt=buildArticlePrompt({title,category,keyword:topic.target_keyword??topic.keyword??'',intent:topic.patient_intent??'',medicalRisk:topic.medical_risk??'medium',topic:topic.topic??title}),response=await request('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${env.OPENAI_API_KEY}`,'Content-Type':'application/json','X-Client-Request-Id':idempotencyKey},body:JSON.stringify({model:'gpt-6-luna',max_completion_tokens:4000,reasoning_effort:'low',messages:[{role:'user',content:prompt}]})});if(!response.ok)return{status:[400,401,403,404,429].includes(response.status)?'not-generated':'unknown'};const result=await response.json(),body=result.choices?.[0]?.message?.content;if(!body||result.choices[0].finish_reason!=='stop'||result.choices?.[0]?.message?.refusal)return{status:'unknown'}
    const raw=serializeMwfArticle(body+'\n',{title,date:slot.slice(0,10),category,tags:[],author:'藍想会メディア編集部',excerpt:`${title}について、受診目安と注意点を整理します。`,...selectedImage,draft:true,reviewed:false,auto_approved:false,publication_status:'draft',medical_risk:topic.medical_risk??'medium',generation_run_id:typeof result.id==='string'?`openai:${result.id}`:'',source_topic_id:topic.id,source_topic_version:topicContentVersion(topic)})
    if(validatePostArtifact(`${slot.slice(0,10)}-synthetic.md`,raw,{imageExists:()=>true}).errors.length)return{status:'unknown'};return{status:'generated',raw}
@@ -182,5 +229,5 @@ export function createProductionRuntime({recoveryTopic,backfill,candidateSupplyE
   try{const response=await authenticateRequest('https://aisoukai-media.vercel.app/api/mwf',{method:'GET'});if(!response.ok||response.redirected||response.url!=='https://aisoukai-media.vercel.app/api/mwf')throw Error('unavailable');const result=await response.json();if(result.status!=='server-authority'||typeof result.aiReviewerAvailable!=='boolean'||!Number.isSafeInteger(result.adoptionCount)||result.adoptionCount<0||result.inventoryAnchor!==inventoryAnchor)throw Error('invalid');return{...local,status:'ready',serverReviewerAvailable:result.aiReviewerAvailable,adoptionCount:result.adoptionCount,inventoryAnchor:result.inventoryAnchor}}catch{return{...local,status:'server-unavailable'}}
  }
  const restore=async(store,item)=>{const entry=inventory().data.entries.find(e=>e.source==='local'&&e.path===item.path&&e.blob===item.blob);if(!entry||entry.quarantine)throw Error('preserved_draft_unproven');const raw=readOpaqueRegular(join(env.MWF_PRESERVATION_DIR??'/Users/caelus/Library/Application Support/AisoukaiMWF/preservation/2026-09-14',basename(item.path)));return restorePreservedDraft({store,item,entry,raw,sync:args=>syncPreservedDraft({...args,github}),reflect:item=>server().restore(item),notify})}
- return{root,restore,prepareTopics,version:env.MWF_RUNNER_VERSION,slot:backfill?`${backfill.plannedDate}T08:30:00+09:00`:recoveryTopic?latestElapsedMwfSlot(now()):currentMwfSlot(now()),checkRuntime,select,minor:input=>server().minor(input),adapters:{serverAuthority:true,generate,sync:createIsolatedSync({spool:join(root,'git-spool'),run:git}),reflect:item=>server().reflect(item),notify,notifyIntake}}
+ return{root,restore,prepareTopics,version:env.MWF_RUNNER_VERSION,slot:backfill?`${backfill.plannedDate}T08:30:00+09:00`:recoveryTopic?latestElapsedMwfSlot(now()):currentMwfSlot(now()),checkRuntime,select,minor:input=>server().minor(input),adapters:{serverAuthority:true,relatedRevision,checkpointedGeneration:true,generate,sync:createIsolatedSync({spool:join(root,'git-spool'),run:git}),reflect:item=>server().reflect(item),notify,notifyIntake}}
 }

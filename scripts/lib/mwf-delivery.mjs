@@ -81,6 +81,9 @@ export function openDeliveryStore(root) {
     },
   }
 }
+const relatedHold=item=>item.state==='precheck-held'||item.state==='generation-failed'&&item.generationReason==='precheck_related'
+const imageWait=item=>['image-waiting','image-timeout'].includes(item.state)||item.state==='generation-failed'&&item.generationReason==='image_deployment_pending'
+const MAX_DEPLOYMENT_READS=82 // Two full polling budgets, including initial checks, across restarts.
 export function deliveryStatus(store, now = new Date(), onlyTopic) {
   const items = store.read().filter(i=>!onlyTopic||i.topicId===onlyTopic)
   let next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 30))
@@ -88,7 +91,12 @@ export function deliveryStatus(store, now = new Date(), onlyTopic) {
   while (+next <= +now || ![1,3,5].includes(new Date(+next + 9*3600000).getUTCDay())) next = new Date(+next + 86400000)
   return { nextScheduledAt: next.toISOString(), status: items.length ? 'tracked' : 'not-run', schedule: 'Mon/Wed/Fri 08:30 Asia/Tokyo',
     lastSuccessAt: items.filter(i => i.state === 'notified').map(i => i.notifiedAt).sort().at(-1) ?? null,
-    items: items.map(({ id, slot, topicId, state, stage, updatedAt, contentVersion, generationReason, generationMatch }) => ({ id, slot, topicId, state, stage, updatedAt, contentVersion, ...(generationReason?{generationReason}:{}), ...(generationMatch?{generationMatch}:{}) })) }
+    items: items.map(({ id, slot, topicId, state, stage, updatedAt, contentVersion, generationReason, generationMatch, imageCheck }) => ({ id, slot, topicId, state, stage, updatedAt, contentVersion, ...(imageCheck?{imageCheck}:{}), ...(generationReason?{generationReason}:{}), ...(generationMatch?{generationMatch}:{}) })) }
+}
+function slotSummary(items,slot){
+ const summary=summarizeSlotArticles(items,slot)
+ summary.imageWaiting+=items.filter(item=>item.slot===slot&&['image-waiting','image-timeout'].includes(item.state)).length
+ return summary
 }
 export function summarizeIntakeHolds(holds){
  const counts={adoptionMissing:0,adoptionUnverified:0,adoptionUnavailable:0,comparisons:0,dateInvalid:0,duplicate:0,precheck:0,other:0}
@@ -116,8 +124,8 @@ export async function runDelivery({ store, slot, topicId, adapters, retryOnly = 
     let intakeError = onlyTopic&&!backfill&&items.some(i=>i.deliveryMode!=='backfill'&&i.slot===slot&&i.topicId!==onlyTopic)?'slot_or_topic_already_reserved':null
     if(intakeError)retryOnly=true
     let candidateHolds = [],deferredCount=0
-    let topic
-    if (!backfill && items.some(i => i.slot === slot && (!onlyTopic || i.topicId === onlyTopic) && i.state === 'generation-failed' && i.generationReason === 'image_deployment_pending')) retryOnly = true
+    let topic,canReassess=!retryOnly
+    if (!backfill && items.some(i => i.slot === slot && (!onlyTopic || i.topicId === onlyTopic) && imageWait(i))) retryOnly = true
     if (!retryOnly && select) {
       try {
         const selection = await select({ items, slot })
@@ -125,7 +133,7 @@ export async function runDelivery({ store, slot, topicId, adapters, retryOnly = 
         deferredCount=Number.isSafeInteger(selection?.deferredCount)&&selection.deferredCount>0?selection.deferredCount:0
         if (!selection || selection.holdOnly) { retryOnly = true; intakeError = candidateHolds.length?'candidate-holds':deferredCount?'no-due-topic':'no-unused-topic' }
         else { topicId = selection.topicId; topic = selection.topic }
-      } catch(error) { retryOnly = true; intakeError = ['candidate_configuration_missing','historical_inventory_evidence_missing','preserved_artifact_changed'].includes(error?.message)?error.message:'topic-intake-failed' }
+      } catch(error) { retryOnly = true; canReassess=false; intakeError = ['candidate_configuration_missing','historical_inventory_evidence_missing','preserved_artifact_changed'].includes(error?.message)?error.message:'topic-intake-failed' }
     }
     if (!retryOnly) {
       const id = backfill?backfillId(slot,topicId):deliveryId(slot, topicId)
@@ -138,31 +146,83 @@ export async function runDelivery({ store, slot, topicId, adapters, retryOnly = 
       if(!onlyTopic&&['backfill','restore'].includes(item.deliveryMode))continue
       const save = patch => { item = { ...item, ...patch }; store.save(item) }
       try {
-        if (['notified','notification-unknown','generation-unknown','conflict'].includes(item.state)) continue
+        if (['notified','notification-unknown','generation-unknown','conflict','image-failed'].includes(item.state)) continue
         if (item.state === 'sending') { save({ state: 'notification-unknown', stage: 'notification' }); continue }
+        const reassessing=relatedHold(item)
+        if(reassessing){
+          if(!canReassess||intakeError==='slot_or_topic_already_reserved')continue
+          // Legacy records do not identify the original corpus. Establish a conservative
+          // baseline without authorizing another generation or changing old journal lines.
+          let revision
+          try{revision=await adapters.relatedRevision?.(item)}catch{continue}
+          if(!revision?.topic){
+            if(revision?.key&&ID.test(revision.key)&&revision.key!==item.precheckKey)
+              save({state:'precheck-held',stage:'precheck',precheckKey:revision.key,generationMatch:'unknown'})
+            continue
+          }
+          save({state:'selected',stage:'generation',topic:revision.topic,generationReason:null,generationMatch:null,precheckKey:null})
+        }
         let raw = store.artifact(item.id, undefined, item.certified===true)
-        if (['selected','generating','generation-failed'].includes(item.state)) {
+        if (['selected','preparing','generating','generation-failed'].includes(item.state)||imageWait(item)) {
           if (!raw && item.state === 'generating') { save({ state: 'generation-unknown' }); continue }
-          if (!raw && retryOnly && !(item.state==='generation-failed' && item.generationReason==='image_deployment_pending')) continue
+          if (!raw && retryOnly && !reassessing && !imageWait(item)) continue
           if (!raw) {
             let result
-            let resumeImageWait = item.state === 'generation-failed' && item.generationReason === 'image_deployment_pending'
+            let resumeImageWait = imageWait(item)||Boolean(item.imageHash)
             do {
-              save({ state: 'generating', stage: 'generation' })
-              result = await adapters.generate({ idempotencyKey: item.id, topicId: item.topicId, slot: item.slot, topic: item.topic, resumeImageWait })
+              if((item.imageAttempts??0)>=MAX_DEPLOYMENT_READS){
+                save({state:'image-failed',stage:'image',generationReason:'image_deployment_timeout'})
+                break
+              }
+              // Production checkpoints before every public GET and immediately before
+              // article generation. A crash during a GET cannot imply a paid article call.
+              if(!adapters.checkpointedGeneration)save({state:'generating',stage:'generation'})
+              else if(!resumeImageWait)save({state:'preparing',stage:'generation'})
+              const checkpointImage=(imageHash,imageJournal)=>{
+                if(!ID.test(imageHash)||item.imageHash&&item.imageHash!==imageHash)throw Error('image_identity_changed')
+                save({state:'image-waiting',stage:'image',imageHash,imageJournal,imageAttempts:(item.imageAttempts??0)+1,generationReason:'image_deployment_pending'})
+              }
+              const beforeArticle=()=>save({state:'generating',stage:'generation',generationReason:null})
+              result = await adapters.generate({ idempotencyKey: item.id, topicId: item.topicId, slot: item.slot, topic: item.topic, resumeImageWait, imageHash:item.imageHash, imageJournal:item.imageJournal, checkpointImage, beforeArticle })
               if (result?.status === 'generated') break
-              save({ state: result?.status === 'not-generated' ? 'generation-failed' : 'generation-unknown',generationReason:typeof result?.reason==='string'&&/^[a-z_]{1,80}$/.test(result.reason)?result.reason:null,generationMatch:typeof result?.match==='string'&&/^content\/posts\/[A-Za-z0-9_.-]{1,200}\.md$/.test(result.match)?result.match:null })
-              // Only a proven no-article-call deployment wait is safe to continue.
-              if (item.state !== 'generation-failed' || item.generationReason !== 'image_deployment_pending') break
-              resumeImageWait = true
-            } while (await pauseForDeployment())
+              const generationReason=typeof result?.reason==='string'&&/^[a-z_]{1,80}$/.test(result.reason)?result.reason:null
+              const generationMatch=typeof result?.match==='string'&&/^content\/posts\/[A-Za-z0-9_-]{1,200}\.md$/.test(result.match)?result.match:null
+              if(result?.status!=='not-generated'){
+                save({state:'generation-unknown',generationReason,generationMatch});break
+              }
+              if(generationReason==='precheck_related'){
+                save({state:'precheck-held',stage:'precheck',generationReason,generationMatch:generationMatch??'unknown',precheckKey:ID.test(result.precheckKey)?result.precheckKey:null});break
+              }
+              // A prerequisite read failed before the next GET. Keep the last
+              // verified identity and HTTP observation, then yield until a later run.
+              if(imageWait(item)&&ID.test(item.imageHash)&&['image_server_unavailable','image_inventory_unavailable'].includes(generationReason)){
+                if(item.imageCheck?.blockedBy!==generationReason)save({state:'image-waiting',imageCheck:{...item.imageCheck,blockedBy:generationReason}})
+                break
+              }
+              const imageCheck={httpStatus:Number.isInteger(result.httpStatus)?result.httpStatus:null,detail:['http','network','timeout'].includes(result.detail)?result.detail:null}
+              if(['image_http_error','image_content_type_mismatch','image_hash_mismatch','image_resume_unproven'].includes(generationReason)){
+                save({state:'image-failed',stage:'image',generationReason,imageCheck});break
+              }
+              if(generationReason!=='image_deployment_pending'){
+                save({state:'generation-failed',generationReason,generationMatch});break
+              }
+              save({state:'image-waiting',stage:'image',generationReason,imageCheck})
+              resumeImageWait=true
+              if(item.imageAttempts>=MAX_DEPLOYMENT_READS){
+                save({state:'image-failed',generationReason:'image_deployment_timeout'});break
+              }
+              if(!await pauseForDeployment()){
+                if(continuation)save({state:'image-timeout'})
+                break
+              }
+            } while (true)
             if (result?.status !== 'generated') continue
             raw = result.raw
             validateDraft(raw, verificationSecret)
             store.artifact(item.id, raw)
             save({generatedAt:new Date().toISOString()})
           }
-          save({ state: 'saved', stage: 'sync', generationReason:null, generationMatch:null, ...validateDraft(raw, verificationSecret), path: `content/posts/${item.slot.slice(0,10)}-mwf-${item.id}.md` })
+          save({ state: 'saved', stage: 'sync', imageCheck:null, generationReason:null, generationMatch:null, ...validateDraft(raw, verificationSecret), path: `content/posts/${item.slot.slice(0,10)}-mwf-${item.id}.md` })
         }
         if (!raw || validateDraft(raw, verificationSecret).blob !== item.blob) throw new Error('artifact_mismatch')
         if (item.deliveryMode!=='backfill' && item.state==='saved' && !item.reviewAttempted && adapters.review) {
@@ -204,10 +264,11 @@ export async function runDelivery({ store, slot, topicId, adapters, retryOnly = 
           save({ state: result?.status === 'sent' ? 'notified' : result?.status === 'not-sent' ? 'notification-failed' : 'notification-unknown', ...(result?.status === 'sent' ? { notifiedAt: new Date().toISOString() } : {}) })
         }
       } catch {
+        if(relatedHold(item)||imageWait(item)||item.state==='preparing')continue
         save({ state: item.state === 'sending' ? 'notification-unknown' : item.state === 'generating' ? 'generation-unknown' : item.stage === 'sync' ? 'sync-failed' : 'pending-reflection' })
       }
     }
-    if(!intakeError&&slot&&!backfill){const imageWait=store.read().filter(item=>item.slot===slot&&item.state==='generation-failed'&&/^image_[a-z_]+$/.test(item.generationReason??''));if(imageWait.length){intakeError='image-preparation-pending';candidateHolds=[...candidateHolds,...imageWait.map(item=>({topicId:item.topicId,reason:item.generationReason}))]}}
+    if(!intakeError&&slot&&!backfill){const imageWait=store.read().filter(item=>item.slot===slot&&['generation-failed','image-timeout','image-failed'].includes(item.state)&&/^image_[a-z_]+$/.test(item.generationReason??''));if(imageWait.length){intakeError='image-preparation-pending';candidateHolds=[...candidateHolds,...imageWait.map(item=>({topicId:item.topicId,reason:item.generationReason}))]}}
     const holdCounts=summarizeIntakeHolds(candidateHolds)
     let intakeNotification
     if(intakeError&&slot&&!backfill&&adapters.notifyIntake&&store.intakeNotice){
@@ -217,7 +278,7 @@ export async function runDelivery({ store, slot, topicId, adapters, retryOnly = 
       if(previous)intakeNotification=previous==='sending'?'unknown':previous
       else{
         store.intakeNotice(slot,'sending')
-        try{const notice=await adapters.notifyIntake({slot,reason:intakeError,heldCount:candidateHolds.length,holdCounts,deferredCount,candidateHolds,articleSummary:summarizeSlotArticles(store.read(),slot)});intakeNotification=['sent','not-sent'].includes(notice?.status)?notice.status:'unknown'}catch{intakeNotification='unknown'}
+        try{const notice=await adapters.notifyIntake({slot,reason:intakeError,heldCount:candidateHolds.length,holdCounts,deferredCount,candidateHolds,articleSummary:slotSummary(store.read(),slot)});intakeNotification=['sent','not-sent'].includes(notice?.status)?notice.status:'unknown'}catch{intakeNotification='unknown'}
         store.intakeNotice(slot,intakeNotification)
       }
     }
