@@ -1058,3 +1058,11 @@ reviewed_by: 三谷
 date: 2026-12-31
 publish_at: 2026-12-31
 
+## 2026-12-30T19:25:21.703+09:00
+datetime: 2026-12-30T19:25:21.703+09:00
+action: approve
+slug: 2027-01-01-new-year-greeting
+reviewed_by: 三谷
+date: 2027-01-01
+publish_at: 2027-01-01
+
