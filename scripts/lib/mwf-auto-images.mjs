@@ -10,6 +10,24 @@ const sha=bytes=>createHash('sha256').update(bytes).digest('hex')
 const gitBlob=bytes=>createHash('sha1').update(Buffer.from(`blob ${bytes.length}\0`)).update(bytes).digest('hex')
 const CATEGORY={'予防歯科':'preventive','虫歯治療':'cavity','歯周病治療':'periodontal','小児歯科':'pediatric','根管治療':'root-canal','親知らず':'wisdom-tooth','インプラント':'implant','その他':'general'}
 const short=(reason)=>({status:'pending',reason})
+export function readImageState(root,topic){
+ return durableState(join(root,'generated-images'),`image-${topicContentVersion(topic)}`).read()
+}
+// One exact-byte check for both a newly registered PNG and a resumed library assignment.
+// Only closed diagnostics leave this function. Never retain the response or exception.
+export async function verifyDeployedImage(publicRequest,hash){
+ if(!/^[a-f0-9]{64}$/.test(hash))return{status:'failed',reason:'image_resume_unproven'}
+ let httpStatus=null
+ try{
+  const response=await publicRequest(`https://aisoukai-media.vercel.app/images/library/generated/${hash}.png`,{method:'GET',signal:AbortSignal.timeout(15000)})
+  if(Number.isInteger(response.status))httpStatus=response.status
+  if([202,404,408,425,429].includes(httpStatus)||httpStatus>=500||(!response.ok&&httpStatus===null))return{...short('image_deployment_pending'),httpStatus,detail:'http'}
+  if(!response.ok||response.redirected||httpStatus!==null&&httpStatus!==200)return{status:'failed',reason:'image_http_error',httpStatus}
+  if(response.headers?.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='image/png')return{status:'failed',reason:'image_content_type_mismatch',httpStatus}
+  if(sha(Buffer.from(await response.arrayBuffer()))!==hash)return{status:'failed',reason:'image_hash_mismatch',httpStatus}
+  return{status:'ready',httpStatus}
+ }catch(error){return{...short('image_deployment_pending'),httpStatus,detail:error?.name==='TimeoutError'?'timeout':'network'}}
+}
 const REVIEW_KEYS=['medicalAccuracy','noIdentifiablePeople','notMisleading','suitable']
 // Cause only: fixed kinds, HTTP status, criterion keys and provider id. Never model free text or image bytes.
 function reviewRejection(response,result,review){
@@ -53,12 +71,14 @@ export function validateGeneratedPng(encoded){
  return bytes
 }
 export function createAutoImages({root,github,request,publicRequest,enabled=false,now=()=>new Date()}){
- return async function ensureImage(topic,{adoptionVerified=false,deploymentOnly=false}={}){
+ return async function ensureImage(topic,{adoptionVerified=false,deploymentOnly=false,checkpointImage}={}){
   if(!enabled)return short('automatic_image_disabled')
   if(!adoptionVerified||isProtectedEditorialInput(topic)||!/^[A-Za-z0-9_-]{1,100}$/.test(topic?.id??''))return short('adoption_required')
   const version=topicContentVersion(topic),dir=join(root,'generated-images'),journal=durableState(dir,`image-${version}`)
   let state=journal.read()
-  if(deploymentOnly&&(!state||!['deployed-pending','ready'].includes(state.status)))return short('image_resume_unproven')
+  if(state&&(state.topicId!==topic.id||state.topicVersion!==version||state.operation!==AUTO_IMAGE_OPERATION_VERSION))return short('image_resume_unproven')
+  if(state?.status==='deployment-failed')return state.deployment
+  if(deploymentOnly&&(!state||!['committing','deployed-pending','ready'].includes(state.status)))return short('image_resume_unproven')
   if(state?.status==='committing'){try{
    const head=github('GET','git/ref/heads/main').object?.sha,library=readGithubJson(github,'data/image-library.json',head),asset=library.images?.find(item=>item.path===state.asset.path)
    const remote=github('GET',`contents/public${state.asset.path}?ref=${head}`)
@@ -98,11 +118,14 @@ export function createAutoImages({root,github,request,publicRequest,enabled=fals
     const commit=commitRuntimeFiles({github,head,files:[{path:`public${imagePath}`,content:bytes.toString('base64'),encoding:'base64'},{path:'data/image-library.json',content:JSON.stringify({...library,images:[...library.images,asset]},null,2)+'\n'}],message:`add generated blog illustration: ${topic.id}`,beforeUpdate:commit=>{state={...state,status:'committing',commit,asset};journal.write(state)}})
     state={...state,status:'deployed-pending',commit,asset};journal.write(state)
    }
-   // A deployment may lag the Git commit. Recheck the exact saved bytes; never regenerate during deployment continuation.
+   // Record the deployment stage before GET, including the first GET of a new asset.
    if(['deployed-pending','ready'].includes(state.status)){
-    let response;try{response=await publicRequest(`https://aisoukai-media.vercel.app${imagePath}`,{method:'GET'})}catch{return short('image_deployment_pending')}
-    if(!response.ok||response.headers?.get('content-type')?.split(';')[0]!=='image/png'||sha(Buffer.from(await response.arrayBuffer()))!==state.hash)return short('image_deployment_pending')
-    state.status='ready';journal.write(state)
+    if(state.asset?.path!==imagePath||state.asset.content_sha256!==state.hash||state.asset.generation_provenance?.topic_version!==version||state.asset.topic_assignment?.topic_id!==topic.id)return short('image_resume_unproven')
+    checkpointImage?.(state.hash,true)
+    const deployment=await verifyDeployedImage(publicRequest,state.hash)
+    state={...state,deployment,status:deployment.status==='ready'?'ready':deployment.status==='failed'?'deployment-failed':'deployed-pending'}
+    journal.write(state)
+    if(deployment.status!=='ready')return deployment
     return{status:'ready',image:{image:imagePath,image_alt:state.asset.alt,image_content_hash:state.hash,image_selection_status:'assigned_pending_review',image_selection_reason:'generated_topic_image'}}
    }
    return short('image_pending')

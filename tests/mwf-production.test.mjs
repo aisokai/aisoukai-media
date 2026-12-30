@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync} from 'node:fs'
+import {mkdtempSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createProductionRuntime,createGithubServerTransport} from '../scripts/lib/mwf-production.mjs'
@@ -296,8 +296,8 @@ test('topic-only CLI does not enter article generation, independent review, sync
  assert.equal(result.status,'topic-preparation');assert.equal(result.candidateSupply.status,'disabled');assert.equal(f.calls.length,0);assert.equal(openDeliveryStore(f.root).read().length,0);assert.equal(f.git.some(c=>c.args[0]==='push'),false)
 })
 
-test('adopted topic waits for generated image deployment, then syncs image-bound unreviewed article without repeating image calls',async()=>{
- const f=fixture(),baseSpawn=f.options.spawnImpl,baseFetch=f.options.fetchImpl,blobs=new Map();let head='a'.repeat(40),tree=[],library={images:[]},deployed=false,images=0,vision=0;
+function generatedFixture(check){
+ const f=fixture(),baseSpawn=f.options.spawnImpl,baseFetch=f.options.fetchImpl,blobs=new Map();let head='a'.repeat(40),tree=[],library={images:[]},images=0,vision=0,updates=0,reads=0;
  const bytes=Buffer.alloc(40);Buffer.from([137,80,78,71,13,10,26,10]).copy(bytes);bytes.write('IHDR',12);bytes.writeUInt32BE(1536,16);bytes.writeUInt32BE(1024,20);
  f.options.autoImagesEnabled=true;
  f.options.spawnImpl=(command,args,options)=>{
@@ -310,20 +310,35 @@ test('adopted topic waits for generated image deployment, then syncs image-bound
   else if(path==='git/blobs'){const sha=String(blobs.size+1).padStart(40,'0');blobs.set(sha,body);value={sha};}
   else if(path==='git/trees'){tree=body.tree;value={sha:'d'.repeat(40)};}
   else if(path==='git/commits')value={sha:'e'.repeat(40)};
-  else if(path==='git/refs/heads/main'){assert.equal(body.force,false);head=body.sha;library=JSON.parse(blobs.get(tree.find(t=>t.path==='data/image-library.json').sha).content);value={object:{sha:head}};}
+  else if(path==='git/refs/heads/main'){assert.equal(body.force,false);updates++;head=body.sha;library=JSON.parse(blobs.get(tree.find(t=>t.path==='data/image-library.json').sha).content);value={object:{sha:head}};}
   else return baseSpawn(command,args,options);
   return{status:0,stdout:JSON.stringify(value)};
  };
  f.options.fetchImpl=async(url,options)=>{
   if(url.includes('/images/generations')){images++;return{ok:true,headers:new Headers({'x-request-id':'req_synthetic'}),json:async()=>({data:[{b64_json:bytes.toString('base64')}]})};}
-  if(url.includes('/images/library/generated/'))return{ok:deployed,headers:new Headers({'content-type':'image/png'}),arrayBuffer:async()=>bytes};
+  if(url.includes('/images/library/generated/')){
+   reads++
+   return check(bytes,reads,options,openDeliveryStore(f.root).read()[0])
+  }
   if(url.includes('openai.com')&&Array.isArray(JSON.parse(options.body).messages?.[1]?.content)){vision++;return{ok:true,json:async()=>({id:'chatcmpl-synthetic',choices:[{finish_reason:'stop',message:{content:JSON.stringify({suitable:true,medicalAccuracy:true,notMisleading:true,noIdentifiablePeople:true})}}]})};}
   return baseFetch(url,options);
  };
+ return{...f,counts:()=>({images,vision,updates,reads}),asset:()=>library.images[0],journal:()=>JSON.parse(readFileSync(join(f.root,'generated-images',`image-${library.images[0].generation_provenance.topic_version}.json`),'utf8'))}
+}
+const pngResponse=bytes=>({ok:true,status:200,headers:new Headers({'content-type':'image/png'}),arrayBuffer:async()=>bytes})
+test('adopted topic times out then resumes the journaled image on the next slot without registration or regeneration',async()=>{
+ let deployed=false
+ const f=generatedFixture(bytes=>deployed?pngResponse(bytes):{ok:false,status:404})
  let result;assert.equal(await runMwfCli(['--production'],{productionOptions:f.options,output:value=>result=value}),1);
- assert.equal(result.items[0].generationReason,'image_deployment_pending');assert.equal(result.intakeNotification,'sent');assert.match(f.calls.at(-1).options.body,/画像は保存済み/);assert.equal(images,1);assert.equal(vision,1);assert.equal(f.getRaw(),undefined);assert.equal(f.git.some(c=>c.args[0]==='push'),false);
+ assert.equal(result.items[0].generationReason,'image_deployment_pending');assert.equal(result.intakeNotification,'sent');assert.match(f.calls.at(-1).options.body,/画像は保存済み/);assert.deepEqual(f.counts(),{images:1,vision:1,updates:1,reads:41});assert.equal(f.getRaw(),undefined);assert.equal(f.git.some(c=>c.args[0]==='push'),false);
+ assert.equal(result.items[0].state,'image-timeout')
+ assert.equal(result.items[0].imageCheck.httpStatus,404)
+ assert.equal(f.journal().status,'deployed-pending')
+ assert.equal(f.journal().deployment.httpStatus,404)
  deployed=true;f.options.now=()=>new Date('2026-09-15T23:30:00Z');await runMwfCli(['--production'],{productionOptions:f.options,output:value=>result=value});assert.equal(result.intakeError,'no-unused-topic');
- assert.equal(images,1);assert.equal(vision,1);assert.equal(result.items[0].state,'notified');assert.match(f.getRaw(),/image_content_hash: "[a-f0-9]{64}"/);assert.match(f.getRaw(),/draft: true/);assert.match(f.getRaw(),/reviewed: false/);assert.match(f.getRaw(),/auto_approved: false/);
+ assert.deepEqual(f.counts(),{images:1,vision:1,updates:1,reads:42});assert.equal(result.items[0].state,'notified');assert.match(f.getRaw(),/image_content_hash: "[a-f0-9]{64}"/);assert.match(f.getRaw(),/draft: true/);assert.match(f.getRaw(),/reviewed: false/);assert.match(f.getRaw(),/auto_approved: false/);
+ assert.equal(f.journal().status,'ready')
+ assert.equal(f.calls.filter(c=>c.url.includes('telegram')&&c.options.body.includes('記事を1件作成しました')).length,1)
 });
 
 test('production CLI continues a deployed-image wait to one article, admin reflection and one clear notice',async()=>{
@@ -356,5 +371,92 @@ test('retry-only image resume rechecks current adoption and cannot fall back to 
   await runMwfCli(['--production','--retry-only'],{productionOptions:f.options,output:()=>{}})
   assert.equal(f.getRaw(),undefined);assert.equal(f.calls.some(c=>c.url.includes('/images/generations')),false)
   assert.equal(f.calls.filter(c=>c.url.includes('openai')).length,ready?1:0)
+ }
+})
+
+test('first pending GET checkpoints exact bytes before network and reaches one review request without a redundant GET',async()=>{
+ const observed=[]
+ const f=generatedFixture((bytes,n,options,item)=>{
+  observed.push([item.state,item.imageHash,options.method,Boolean(options.signal)])
+  if(n===1)throw Object.assign(Error('DO_NOT_LOG'),{name:'TimeoutError'})
+  return pngResponse(bytes)
+ })
+ let result,waits=0
+ const run=()=>runMwfCli(['--production'],{productionOptions:f.options,output:v=>result=v,wait:async()=>{waits++}})
+ assert.equal(await run(),0)
+ assert.equal(await run(),0)
+ assert.equal(waits,1)
+ assert.deepEqual(observed,Array(2).fill(['image-waiting',f.journal().hash,'GET',true]))
+ assert.deepEqual(f.counts(),{images:1,vision:1,updates:1,reads:2})
+ assert.equal(result.items[0].state,'notified')
+ assert.equal(f.calls.filter(c=>c.url.includes('telegram')).length,1)
+ assert.equal(f.calls.filter(c=>c.url.includes('openai')).length,2)
+ const log=readFileSync(join(f.root,'events.jsonl'),'utf8')
+ assert.match(log,/"detail":"timeout"/)
+ assert.doesNotMatch(log,/generation-failed|DO_NOT_LOG/)
+})
+test('permanent public verification failures never regenerate, re-register, or deliver a draft on restart',async()=>{
+ for(const [reason,response] of [
+  ['image_http_error',{ok:false,status:403}],
+  ['image_content_type_mismatch',{ok:true,status:200,headers:new Headers({'content-type':'text/html'})}],
+  ['image_hash_mismatch',pngResponse(Buffer.from('other'))],
+ ]){
+  const f=generatedFixture(()=>response)
+  let result
+  for(const args of [[],['--retry-only'],[]])await runMwfCli(['--production',...args],{productionOptions:f.options,output:v=>result=v})
+  assert.equal(result.items[0].state,'image-failed')
+  assert.equal(result.items[0].generationReason,reason)
+  assert.equal(result.items[0].imageCheck.httpStatus,response.status)
+  assert.equal(f.journal().status,'deployment-failed')
+  assert.equal(f.journal().deployment.reason,reason)
+  assert.deepEqual(f.counts(),{images:1,vision:1,updates:1,reads:1})
+  assert.equal(f.getRaw(),undefined)
+  assert.equal(f.calls.filter(c=>c.url.includes('telegram')).length,1)
+ }
+})
+test('retry cannot use a replacement generated image, or extend the lifetime limit by restarting',async()=>{
+ for(const replaced of [true,false]){
+  const f=generatedFixture(()=>({ok:false,status:503}))
+  let result
+  const run=args=>runMwfCli(['--production',...args],{productionOptions:f.options,output:v=>result=v})
+  await run([])
+  assert.equal(result.items[0].state,'image-timeout')
+  if(replaced){
+   f.asset().path=`/images/library/generated/${'f'.repeat(64)}.png`
+   f.asset().content_sha256='f'.repeat(64)
+  }
+  await run(['--retry-only'])
+  await run([])
+  assert.equal(result.items[0].state,'image-failed')
+  assert.equal(result.items[0].generationReason,replaced?'image_resume_unproven':'image_deployment_timeout')
+  assert.deepEqual(f.counts(),{images:1,vision:1,updates:1,reads:replaced?41:82})
+  assert.equal(f.getRaw(),undefined)
+ }
+})
+
+test('a transient inventory or server outage pauses a pinned GET wait until retry-only can verify the same image',async()=>{
+ for(const outage of ['inventory','unavailable','unknown','pending']){
+  const f=generatedFixture((bytes,n)=>n===1?{ok:false,status:404}:pngResponse(bytes))
+  const {spawnImpl,serverClient}=f.options,prepare=serverClient.prepare
+  let blocked=false,waits=0,result
+  f.options.spawnImpl=(command,args,options)=>blocked&&outage==='inventory'&&args[5]?.includes('image-library.json')?{status:1,stderr:'HTTP 503'}:spawnImpl(command,args,options)
+  serverClient.prepare=async input=>blocked&&outage!=='inventory'?{status:outage}:prepare(input)
+  const run=args=>runMwfCli(['--production',...args],{productionOptions:f.options,output:v=>result=v,wait:async()=>{waits++;blocked=true}})
+  assert.equal(await run([]),1)
+  assert.equal(await run(['--retry-only']),1)
+  assert.equal(waits,1)
+  assert.equal(result.items[0].state,'image-waiting')
+  assert.deepEqual(result.items[0].imageCheck,{httpStatus:404,detail:'http',blockedBy:outage==='inventory'?'image_inventory_unavailable':'image_server_unavailable'})
+  const original=f.journal().hash
+  assert.equal(openDeliveryStore(f.root).read()[0].imageHash,original)
+  assert.equal(f.getRaw(),undefined)
+  assert.deepEqual(f.counts(),{images:1,vision:1,updates:1,reads:1})
+  blocked=false
+  assert.equal(await run(['--retry-only']),0)
+  assert.equal(await run(['--retry-only']),0)
+  assert.equal(result.items[0].state,'notified')
+  assert.equal(f.journal().hash,original)
+  assert.deepEqual(f.counts(),{images:1,vision:1,updates:1,reads:2})
+  assert.equal(f.calls.filter(c=>c.url.includes('telegram')).length,1)
  }
 })
