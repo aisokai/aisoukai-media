@@ -4471,6 +4471,42 @@
         "request_id": "req_1862c6814e2c49a090306c090d6cb5b4",
         "visual_review_id": "chatcmpl-F0b3j0bF6FffpOzxIUK7XbdIkxIc8"
       }
+    },
+    {
+      "id": "generated-bb9cfe8400c1ae29d9e8edf355acf7a0788fdb3029b20c8eaeaa1902fda5dfca",
+      "category": "general",
+      "title": "歯科受診にお薬手帳は必要？服用中の薬を伝える大切さ",
+      "format": "png",
+      "sha256": "bb9cfe8400c1ae29d9e8edf355acf7a0788fdb3029b20c8eaeaa1902fda5dfca",
+      "source_filename": "bb9cfe8400c1ae29d9e8edf355acf7a0788fdb3029b20c8eaeaa1902fda5dfca.png",
+      "usage_status": "active",
+      "created_at": "2026-12-31T23:35:34.315Z",
+      "updated_at": "2026-12-31T23:35:34.315Z",
+      "width": 1536,
+      "height": 1024,
+      "path": "/images/library/generated/bb9cfe8400c1ae29d9e8edf355acf7a0788fdb3029b20c8eaeaa1902fda5dfca.png",
+      "alt": "歯科受診にお薬手帳は必要？服用中の薬を伝える大切さを説明するイラスト",
+      "content_sha256": "bb9cfe8400c1ae29d9e8edf355acf7a0788fdb3029b20c8eaeaa1902fda5dfca",
+      "git_blob": "2b892e8a92b45e9d8ee1e59022b09098c03768d8",
+      "license_status": "approved",
+      "license_source": "https://openai.com/policies/services-agreement/",
+      "license_note": "既存アカウントでこのブログ用に生成。先生による生成・利用の許諾に基づく利用。出力の独占性・著作権成立・法的審査を保証するものではない。",
+      "topic_assignment": {
+        "topic_id": "MONTHLY-202701TOPIC001",
+        "title": "歯科受診にお薬手帳は必要？服用中の薬を伝える大切さ",
+        "status": "visually_matched",
+        "evidence": "openai:chatcmpl-F1JyBt6FSRGN4fbLLgIgvf2KX3gJg:bb9cfe8400c1ae29d9e8edf355acf7a0788fdb3029b20c8eaeaa1902fda5dfca"
+      },
+      "generation_provenance": {
+        "topic_version": "62a0bb8d8ff7bab84428b170d730c6955ffe7df38f1a741e49c9071e89a1779f",
+        "content_sha256": "bb9cfe8400c1ae29d9e8edf355acf7a0788fdb3029b20c8eaeaa1902fda5dfca",
+        "model": "gpt-image-2.5-sunburst",
+        "operation": "teacher-approved-blog-images-2026-10-07",
+        "usage_evidence": "teacher_20261007_automatic_generation_with_teacher_theme_adoption",
+        "created_at": "2026-12-31T23:35:34.315Z",
+        "request_id": "req_1fde8eb167d04fba99374fd66c412aca",
+        "visual_review_id": "chatcmpl-F1JyBt6FSRGN4fbLLgIgvf2KX3gJg"
+      }
     }
   ]
 }
