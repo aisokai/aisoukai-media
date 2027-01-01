@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // 月次ネタ候補を24件生成する。記事本文は生成しない。
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync, lstatSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync, lstatSync, constants } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseCsvRows } from './csv-parser.mjs'
+import { TOPIC_CSV_COLUMNS } from '../src/lib/selectedTopicAdoptions.mjs'
+import { TOPIC_BANK } from './lib/monthly-topic-bank.mjs'
 import {extractEditorialMetadata} from './lib/mwf-inventory.mjs'
 import {normalizeTopicTitle,selectFreshTopics,validateCandidateMonth} from './lib/monthly-topic-generation.mjs'
 import {isProtectedEditorialInput} from '../src/lib/tieredPublication.mjs'
@@ -23,32 +26,7 @@ const CATEGORIES = [
   'その他',
 ]
 
-export const TOPIC_BANK = [
-  ['予防歯科', '定期検診は何か月ごとが目安？通院間隔の考え方', '歯科定期検診 頻度', '定期検診の適切な受診ペースを知りたい', 'low'],
-  ['虫歯治療', '冷たいものがしみるのは虫歯？受診が必要なサイン', '冷たいもの しみる 虫歯', 'しみる原因と受診目安を知りたい', 'medium'],
-  ['歯周病治療', '歯ぐきから血が出るときに確認したいポイント', '歯ぐき 出血 歯周病', '出血の原因と受診目安を知りたい', 'medium'],
-  ['小児歯科', '子どもの仕上げ磨きはいつまで必要？年齢ごとの目安', '仕上げ磨き いつまで', '仕上げ磨きの終わりどきを知りたい', 'low'],
-  ['根管治療', '根管治療後の違和感はいつまで？注意したい症状', '根管治療後 違和感', '治療後の違和感の目安を知りたい', 'high'],
-  ['親知らず', '親知らずが腫れたときはどうする？受診を急ぐ目安', '親知らず 腫れ どうする', '腫れたときの対応を知りたい', 'high'],
-  ['インプラント', 'インプラント相談前に確認したい検査と通院の流れ', 'インプラント 相談 流れ', '相談前に必要な準備を知りたい', 'medium'],
-  ['その他', '歯医者が苦手な人が受診前にできる準備', '歯医者 苦手 受診', '不安を減らして受診したい', 'low'],
-  ['予防歯科', '歯石は自分で取れる？歯科で取るべき理由', '歯石 自分で取る', '歯石の扱いと注意点を知りたい', 'medium'],
-  ['虫歯治療', '詰め物が取れたらどうする？受診までの注意点', '詰め物 取れた どうする', '応急対応と受診目安を知りたい', 'high'],
-  ['歯周病治療', '口臭が続くときは歯周病のサイン？確認したいこと', '口臭 歯周病', '口臭と歯周病の関係を知りたい', 'medium'],
-  ['小児歯科', 'フッ素塗布は何歳から？子どもの予防ケアの基本', 'フッ素塗布 何歳から', '子どもの虫歯予防を始めたい', 'low'],
-  ['根管治療', '根管治療は何回かかる？通院回数の目安', '根管治療 回数', '何回通うのか知りたい', 'high'],
-  ['親知らず', '親知らずは抜くべき？相談の目安と判断材料', '親知らず 抜くべき', '抜歯が必要か知りたい', 'medium'],
-  ['インプラント', 'インプラントのメンテナンスはどれくらい必要？', 'インプラント メンテナンス 頻度', '治療後の通院頻度を知りたい', 'medium'],
-  ['その他', '急な歯の痛みで予約するときに伝えるとよいこと', '歯 痛い 予約', '急な症状でどう予約すべきか知りたい', 'medium'],
-  ['予防歯科', '歯ブラシだけで足りる？デンタルフロスの使いどころ', 'デンタルフロス 必要', 'セルフケアを見直したい', 'low'],
-  ['虫歯治療', '初期虫歯はどう見分ける？白い斑点やしみる症状', '初期虫歯 見分け方', '初期虫歯か確認したい', 'medium'],
-  ['歯周病治療', '歯ぐきが下がった気がするときに考えられる原因', '歯ぐき 下がる 原因', '歯ぐきの変化が心配', 'medium'],
-  ['小児歯科', '乳歯の虫歯は放置してもいい？受診が必要な理由', '乳歯 虫歯 放置', '乳歯の虫歯対応を知りたい', 'medium'],
-  ['根管治療', '根管治療中の仮詰めが取れたときの注意点', '根管治療 仮詰め 取れた', '仮詰めが取れた時の対応を知りたい', 'high'],
-  ['親知らず', '親知らず抜歯後の腫れはいつまで？過ごし方の注意点', '親知らず 抜歯後 腫れ', '抜歯後の回復目安を知りたい', 'high'],
-  ['インプラント', 'インプラントと入れ歯の違いは？相談前の整理', 'インプラント 入れ歯 違い', '治療選択肢の違いを知りたい', 'medium'],
-  ['その他', 'セカンドオピニオンを相談したいときの準備', '歯科 セカンドオピニオン', '別の意見を聞く準備を知りたい', 'low'],
-]
+export { TOPIC_BANK }
 
 function parseArgs(argv) {
   const args = {}
@@ -78,12 +56,11 @@ function mondayWednesdayFridayDates(month) {
 }
 
 // Read frontmatter only: article bodies are not needed for title comparison.
-function articleTitles(postsDir) {
-  if (!existsSync(postsDir)) return []
+function articleMetadata(postsDir) {
   return readdirSync(postsDir).filter(name=>name.endsWith('.md')).map(name=>{
     const path=join(postsDir,name)
     if(!lstatSync(path).isFile()||lstatSync(path).isSymbolicLink())throw Error('article_metadata_unavailable')
-    const fd=openSync(path,'r'),byte=Buffer.alloc(1),bytes=[]
+    const fd=openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW),byte=Buffer.alloc(1),bytes=[]
     let lineStart=0,delimiters=0
     try {
       while(bytes.length<65536&&readSync(fd,byte,0,1,null)){
@@ -100,20 +77,56 @@ function articleTitles(postsDir) {
     if(delimiters!==2)throw Error('article_metadata_unavailable')
     const metadata=extractEditorialMetadata(Buffer.from(bytes))
     if(!metadata)throw Error('article_title_unavailable')
-    return metadata.title
+    return { title: metadata.title, excerpt: metadata.excerpt }
   })
 }
-function historyTitles(outDir,month){
-  if(!existsSync(outDir))return []
-  return readdirSync(outDir).filter(name=>/^\d{4}-(0[1-9]|1[0-2])\.json$/.test(name)&&name.slice(0,7)<month).flatMap(name=>{
-    const path=join(outDir,name)
-    if(!lstatSync(path).isFile()||lstatSync(path).isSymbolicLink())throw Error('candidate_history_unavailable')
-    const file=JSON.parse(readFileSync(path,'utf8'))
-    if(file.month!==name.slice(0,7)||!Array.isArray(file.topics))throw Error('candidate_history_unavailable')
-    return file.topics.map(topic=>{
-      if(isProtectedEditorialInput(topic)||typeof topic.title!=='string'||!topic.title.trim())throw Error('candidate_history_unavailable')
-      return topic.title
+
+function comparisonText(path) {
+  if (!lstatSync(path).isFile()) throw Error('comparison_file_invalid')
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function historyFields(outDir) {
+  // Include later files too when backfilling an earlier month.
+  return readdirSync(outDir).filter(name => name.endsWith('.json')).flatMap(name => {
+    if (!/^\d{4}-(0[1-9]|1[0-2])\.json$/.test(name)) throw Error('candidate_history_unavailable')
+    let file
+    try {
+      file = JSON.parse(comparisonText(join(outDir, name)))
+    } catch {
+      throw Error('candidate_history_unavailable')
+    }
+    if (file?.month !== name.slice(0, 7) || !Array.isArray(file.topics) || !file.topics.length ||
+        (file.candidateCount !== undefined && file.candidateCount !== file.topics.length) || isProtectedEditorialInput(file)) {
+      throw Error('candidate_history_unavailable')
+    }
+    return file.topics.flatMap(topic => {
+      if (isProtectedEditorialInput(topic) || typeof topic?.title !== 'string' || !topic.title.trim()) throw Error('candidate_history_unavailable')
+      return [topic.title, topic.targetKeyword, topic.searchIntent, topic.patientConcern].filter(value => value !== undefined)
     })
+  })
+}
+
+function csvFields(path) {
+  const text = comparisonText(path).trim()
+  // parseCsvRows tolerates broken quotes. Verify cell boundaries first to avoid
+  // silently swallowing subsequent lines (including in the last notes column).
+  const cell = /(?:"(?:[^"]|"")*"|[^",\r\n]*)(?:,|\r\n?|\n|$)/y
+  while (cell.lastIndex < text.length) {
+    if (!cell.test(text)) throw Error('topic_csv_unavailable')
+  }
+  const [header, ...rows] = parseCsvRows(text)
+  if (header?.length !== TOPIC_CSV_COLUMNS.length || header.some((name, i) => name !== TOPIC_CSV_COLUMNS[i])) throw Error('topic_csv_unavailable')
+  return rows.flatMap(cells => {
+    if (cells.length !== header.length) throw Error('topic_csv_unavailable')
+    const row = Object.fromEntries(header.map((name, i) => [name, cells[i]]))
+    if (isProtectedEditorialInput(row)) throw Error('topic_csv_unavailable')
+    return [row.title_candidate, row.topic, row.target_keyword, row.patient_intent]
   })
 }
 
@@ -133,9 +146,9 @@ function buildFile(month, bank, titles) {
     targetReader: '三谷ファミリー歯科クリニックの受診を検討している患者さん',
     searchIntent: intent,
     patientConcern: intent,
-    recommendedReason: `${category}カテゴリの検索需要と患者さんの不安解消につながるため。`,
+    recommendedReason: `${category}で「${intent}」という疑問を扱う編集案です。`,
     targetKeyword: keyword,
-    sourceType: index % 3 === 0 ? 'seo' : index % 3 === 1 ? 'patient_question' : 'clinic',
+    sourceType: 'seo',
     medicalRisk: risk,
     duplicateRisk: duplicateRisk(title, titles),
     priority: index < targetPostCount ? 'high' : 'medium',
@@ -154,28 +167,51 @@ function buildFile(month, bank, titles) {
   }
 }
 
-export function generateMonthlyCandidates({root=ROOT,month=nextMonth(),yes=false,log=console.log}={}) {
+export function generateMonthlyCandidates({ root = ROOT, month = nextMonth(), yes = false, log = console.log } = {}) {
   validateCandidateMonth(month)
-  const outDir=join(root,'data','monthly-topic-candidates'),outPath=join(outDir,`${month}.json`)
-  if(existsSync(outPath))throw Error('既存の月次候補があります。判断済みの状態を守るため上書きしません。')
-  const titles=articleTitles(join(root,'content','posts'))
-  const selection=selectFreshTopics(TOPIC_BANK,{historyTitles:historyTitles(outDir,month),articleTitles:titles,limit:candidateCount})
-  log(`月次ネタ候補: ${month}`)
-  log(`新しい候補: ${selection.topics.length}件 / 必要候補: ${candidateCount}件`)
-  if(selection.shortage){
-    log(`候補が${selection.shortage}件不足しています。過去の候補や記事を再利用せず、保存を見送りました。新しいテーマの追加が必要です。`)
-    return{saved:false,shortage:selection.shortage,candidateCount:selection.topics.length}
+  const data = join(root, 'data')
+  const outDir = join(data, 'monthly-topic-candidates')
+  const outPath = join(outDir, `${month}.json`)
+  const content = join(root, 'content')
+  const postsDir = join(content, 'posts')
+  for (const dir of [data, outDir]) {
+    if (!lstatSync(dir).isDirectory()) throw Error('comparison_directory_invalid')
   }
-  const file=buildFile(month,selection.topics,titles)
-  if(!yes){log('DRY-RUNです。保存するには --yes を付けてください。');return{saved:false,shortage:0,candidateCount:file.topics.length}}
-  mkdirSync(outDir,{recursive:true})
-  writeFileSync(outPath,`${JSON.stringify(file,null,2)}\n`,{encoding:'utf8',flag:'wx'})
+  if (existsSync(outPath)) throw Error('既存の月次候補があります。判断済みの状態を守るため上書きしません。')
+  if (!lstatSync(content).isDirectory() || !lstatSync(postsDir).isDirectory()) throw Error('article_metadata_unavailable')
+
+  const history = historyFields(outDir)
+  const csv = csvFields(join(data, 'article-topics.sample.csv'))
+  const articles = articleMetadata(postsDir)
+  const titles = articles.map(article => article.title)
+  const selection = selectFreshTopics(TOPIC_BANK, {
+    comparisons: [...history, ...csv, ...articles.flatMap(({ title, excerpt }) => [title, excerpt])],
+    limit: candidateCount,
+  })
+  const { topics, shortage, availableBefore, availableAfter, refillThreshold, refillNeeded } = selection
+  const result = { saved: false, shortage, candidateCount: topics.length, availableBefore, availableAfter, refillNeeded }
+  log(`月次ネタ候補: ${month}`)
+  log(`新しい候補: ${topics.length}件 / 必要候補: ${candidateCount}件`)
+  log(`候補バンク: 選択前 ${availableBefore}件 / 選択後の見込み ${availableAfter}件`)
+  if (refillNeeded) {
+    log(`::warning::候補バンクの補充が必要です。残り${availableAfter}件（警告基準${refillThreshold}件未満）。次の月次実行前に新しい中心質問を追加してください。`)
+  }
+  if (shortage) {
+    log(`候補が${shortage}件不足しています。過去の候補や記事を再利用せず、保存を見送りました。`)
+    return result
+  }
+  if (!yes) {
+    log('DRY-RUNです。保存するには --yes を付けてください。')
+    return result
+  }
+  const file = buildFile(month, topics, titles)
+  writeFileSync(outPath, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' })
   log('月次ネタ候補を保存しました')
-  return{saved:true,shortage:0,candidateCount:file.topics.length}
+  return { ...result, saved: true }
 }
 function main(){
   const args=parseArgs(process.argv.slice(2))
   try{const result=generateMonthlyCandidates({month:String(args.month??nextMonth()).trim(),yes:args.yes===true});if(result.shortage)process.exitCode=1}
-  catch{console.error('月次候補を保存できません。対象月・既存ファイル・比較用の履歴を確認してください。既存ファイルは上書きしません。');process.exitCode=1}
+  catch{console.error('月次候補を保存できません。対象月・既存ファイル・候補履歴・記事メタデータ・CSVを確認してください。既存ファイルは上書きしません。');process.exitCode=1}
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main()
